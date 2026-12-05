@@ -637,7 +637,7 @@ bot.command("about", async (ctx) => {
       "\n" +
       "*Fun facts about Dino:*\n" +
       "🦕 Round belly. Silly face. Zero chill about unpaid debts.\n" +
-      "🤖 Powered by Node.js, Grammy, Supabase & pure Nailong energy\n" +
+      "🤖 Powered by pure Nailong energy\n" +
       "😤 Dino has exactly ONE boss and it's not you (unless you're Vannyou)\n" +
       "🫶 True purpose: bring joy — the debt chasing is just a side hustle\n" +
       "\n" +
