@@ -1,8 +1,14 @@
-import fs from "fs";
-import path from "path";
-import { Bot, InputFile, Keyboard } from "grammy";
+import { Bot, Keyboard } from "grammy";
 import { version } from "../package.json";
 import { getMiniAppUrl } from "./mini-app/url";
+import {
+  PAYMENT_QR_CALLBACK_PREFIX,
+  defaultPaymentQr,
+  findPaymentQr,
+  parsePaymentQrCallback,
+  paymentQrFile,
+  paymentQrKeyboard,
+} from "./payment-qr";
 import {
   upsertTelegramUser,
   markYouTubePaid,
@@ -639,18 +645,49 @@ bot.command("qr", async (ctx) => {
 
   const net = await resolveNetOwedForTelegramUser(userId, username);
 
-  const qrPath = path.join(process.cwd(), "data", "qr.jpeg");
-  const file = new InputFile(fs.readFileSync(qrPath), "qr.jpeg");
+  const qr = defaultPaymentQr();
+  const file = paymentQrFile(qr);
+  const reply_markup = paymentQrKeyboard(qr.id);
 
   if (net > 0) {
     const oweMessage = await buildOweMessage(userId, username, firstName);
     const caption = `${pick(QR_CAPTIONS)}${oweMessage ? `\n\n${oweMessage}` : ""}`;
-    await ctx.replyWithPhoto(file, { caption });
+    await ctx.replyWithPhoto(file, { caption, reply_markup });
   } else {
-    await ctx.replyWithPhoto(file, { caption: pick(QR_NO_DEBT_CAPTIONS) });
+    await ctx.replyWithPhoto(file, {
+      caption: pick(QR_NO_DEBT_CAPTIONS),
+      reply_markup,
+    });
   }
 
   await maybeSendCommandFollowupSticker(ctx, "qr", { netOwed: net });
+});
+
+// Anyone can switch the QR shown on a /qr reply or a YouTube reminder.
+// The caption (and its formatting) is kept; only the image changes.
+bot.callbackQuery(new RegExp(`^${PAYMENT_QR_CALLBACK_PREFIX}:`), async (ctx) => {
+  const id = parsePaymentQrCallback(ctx.callbackQuery.data);
+  const qr = id ? findPaymentQr(id) : undefined;
+  if (!qr) {
+    await ctx.answerCallbackQuery({ text: "This QR is no longer available." });
+    return;
+  }
+
+  const message = ctx.callbackQuery.message;
+  await ctx.answerCallbackQuery({ text: qr.label });
+  try {
+    await ctx.editMessageMedia(
+      {
+        type: "photo",
+        media: paymentQrFile(qr),
+        caption: message?.caption,
+        caption_entities: message?.caption_entities,
+      },
+      { reply_markup: paymentQrKeyboard(qr.id) },
+    );
+  } catch (err) {
+    console.error("Failed to switch payment QR:", err);
+  }
 });
 
 bot.command("owe", async (ctx) => {

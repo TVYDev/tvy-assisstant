@@ -1,7 +1,9 @@
-import fs from "fs";
-import path from "path";
 import type { Context } from "grammy";
-import { InputFile } from "grammy";
+import {
+  defaultPaymentQr,
+  paymentQrFile,
+  paymentQrKeyboard,
+} from "./payment-qr";
 import { getAllDebtRecords, getDebtByShortcode } from "./debt";
 import {
   getAllDepositTotals,
@@ -172,12 +174,13 @@ export async function sendYtReminderPreview(
       feeAnnouncement: feeAnnouncement.text ?? undefined,
     });
 
-  const qrPath = path.join(process.cwd(), "data", "qr.jpeg");
-  const file = new InputFile(fs.readFileSync(qrPath), "qr.jpeg");
+  const qr = defaultPaymentQr();
+  const file = paymentQrFile(qr);
 
   await ctx.replyWithPhoto(file, {
     caption,
     parse_mode: REMINDER_PARSE_MODE,
+    reply_markup: paymentQrKeyboard(qr.id),
   });
 }
 
