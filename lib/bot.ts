@@ -1,6 +1,13 @@
-import { Bot, Keyboard } from "grammy";
+import { Bot, Keyboard, type Context } from "grammy";
 import { version } from "../package.json";
 import { getMiniAppUrl } from "./mini-app/url";
+import {
+  NEXT_STEP,
+  PUBLIC_NEXT_STEP_PREFIX,
+  nextStepsMarkup,
+  parsePublicNextStep,
+  shortcodeNextStep,
+} from "./next-steps";
 import {
   PAYMENT_QR_CALLBACK_PREFIX,
   defaultPaymentQr,
@@ -367,7 +374,9 @@ async function replyStickerInfo(
   return ctx.reply(formatStickerInfo(sticker), { parse_mode: "HTML" });
 }
 
-function fitnessLogReplyOptions(result: AdvanceSessionResult) {
+function fitnessLogReplyOptions(
+  result: Pick<AdvanceSessionResult, "reply" | "keyboard">,
+) {
   if (!result.keyboard) return undefined;
   return { reply_markup: { inline_keyboard: result.keyboard } };
 }
@@ -379,7 +388,7 @@ async function replyFitnessLogResult(
       options?: { reply_markup?: { inline_keyboard: FitnessLogKeyboard } },
     ) => Promise<unknown>;
   },
-  result: AdvanceSessionResult,
+  result: Pick<AdvanceSessionResult, "reply" | "keyboard">,
 ) {
   await ctx.reply(result.reply, fitnessLogReplyOptions(result));
 }
@@ -628,7 +637,7 @@ bot.command("about", async (ctx) => {
       "\n" +
       "*Fun facts about Dino:*\n" +
       "🦕 Round belly. Silly face. Zero chill about unpaid debts.\n" +
-      "🤖 Powered by Node.js, Grammy, Supabase & pure Nailong energy\n" +
+      "🤖 Powered by pure Nailong energy\n" +
       "😤 Dino has exactly ONE boss and it's not you (unless you're Vannyou)\n" +
       "🫶 True purpose: bring joy — the debt chasing is just a side hustle\n" +
       "\n" +
@@ -638,7 +647,7 @@ bot.command("about", async (ctx) => {
   await maybeSendCommandFollowupSticker(ctx, "about");
 });
 
-bot.command("qr", async (ctx) => {
+async function sendPaymentQr(ctx: Context) {
   const userId = ctx.from?.id ?? 0;
   const username = ctx.from?.username ?? "";
   const firstName = ctx.from?.first_name ?? "friend";
@@ -661,6 +670,20 @@ bot.command("qr", async (ctx) => {
   }
 
   await maybeSendCommandFollowupSticker(ctx, "qr", { netOwed: net });
+}
+
+bot.command("qr", (ctx) => sendPaymentQr(ctx));
+
+// Public next-step buttons (e.g. "Pay with QR" under /owe): anyone can tap,
+// and the reply is for whoever tapped.
+bot.callbackQuery(new RegExp(`^${PUBLIC_NEXT_STEP_PREFIX}:`), async (ctx) => {
+  const step = parsePublicNextStep(ctx.callbackQuery.data);
+  if (!step) {
+    await ctx.answerCallbackQuery({ text: "Unknown action" });
+    return;
+  }
+  await ctx.answerCallbackQuery();
+  if (step === "qr") await sendPaymentQr(ctx);
 });
 
 // Anyone can switch the QR shown on a /qr reply or a YouTube reminder.
@@ -707,7 +730,10 @@ bot.command("owe", async (ctx) => {
   if (!message) return ctx.reply(pick(NO_RECORD_REPLIES));
 
   const net = await resolveNetOwedForTelegramUser(userId, username);
-  await ctx.reply(message);
+  await ctx.reply(
+    message,
+    net > 0 ? nextStepsMarkup([NEXT_STEP.payQr]) : undefined,
+  );
   await maybeSendCommandFollowupSticker(ctx, "owe", { netOwed: net });
 });
 
@@ -737,6 +763,10 @@ bot.command("adddebt", async (ctx) => {
   await addDebt(shortcode, amount, description);
   return ctx.reply(
     `📝 Got it boss! Added $${amount.toFixed(2)} to ${shortcode.toUpperCase()}'s tab.\nReason: ${description} 😈`,
+    nextStepsMarkup([
+      shortcodeNextStep("debts", shortcode),
+      shortcodeNextStep("previewowe", shortcode),
+    ]),
   );
 });
 
@@ -766,6 +796,7 @@ bot.command("adddeposit", async (ctx) => {
   const totalDeposit = await addDeposit(shortcode, amount);
   return ctx.reply(
     `💰 Deposit added! ${shortcode.toUpperCase()} balance is now $${totalDeposit.toFixed(2)}.`,
+    nextStepsMarkup([shortcodeNextStep("deposits", shortcode)]),
   );
 });
 
@@ -797,6 +828,7 @@ bot.command("reducedeposit", async (ctx) => {
     const noteLine = note?.trim() ? `\nNote: ${note.trim()}` : "";
     return ctx.reply(
       `📉 Deposit reduced by $${amount.toFixed(2)} for ${shortcode.toUpperCase()}.${noteLine}\nRemaining balance: $${balance.toFixed(2)}`,
+      nextStepsMarkup([shortcodeNextStep("deposits", shortcode)]),
     );
   } catch (err) {
     if (err instanceof InsufficientDepositError) {
@@ -850,7 +882,12 @@ bot.command("paid", async (ctx) => {
 });
 
 async function runPaid(
-  ctx: { reply: (msg: string) => unknown },
+  ctx: {
+    reply: (
+      msg: string,
+      options?: ReturnType<typeof nextStepsMarkup>,
+    ) => unknown;
+  },
   shortcode: string,
   tailParts: string[] = [],
 ): Promise<unknown> {
@@ -877,6 +914,10 @@ async function runPaid(
     );
     return ctx.reply(
       `🧹 All wiped! ${shortcode} is clean now — fresh start! 🎉${formatPaymentSettlement(settlement.added, settlement.applied, settlement.balance)}`,
+      nextStepsMarkup([
+        shortcodeNextStep("debts", shortcode),
+        shortcodeNextStep("deposits", shortcode),
+      ]),
     );
   } catch (err) {
     return ctx.reply(
@@ -1471,14 +1512,15 @@ bot.callbackQuery(/^om:/, async (ctx) => {
     case "om:run:previewytreminder":
       await sendYtReminderPreview(ctx);
       break;
-    case "om:run:fit": {
-      const { reply } = await startSession(ctx.from!.id);
-      await ctx.reply(reply);
+    case "om:run:fit":
+      await replyFitnessLogResult(ctx, await startSession(ctx.from!.id));
       break;
-    }
     case "om:run:fithistory": {
       const logs = await getLogHistory(FITNESS_HISTORY_GRID_WEEKS);
-      await ctx.reply(formatLogHistory(logs), { parse_mode: "HTML" });
+      await ctx.reply(formatLogHistory(logs), {
+        parse_mode: "HTML",
+        ...nextStepsMarkup([NEXT_STEP.logFitness]),
+      });
       break;
     }
     case "om:run:gymreminder": {
@@ -1804,8 +1846,7 @@ bot.command("fit", async (ctx) => {
 
   const args = ctx.match?.trim() ?? "";
   if (!args) {
-    const { reply } = await startSession(ctx.from.id);
-    return ctx.reply(reply);
+    return replyFitnessLogResult(ctx, await startSession(ctx.from.id));
   }
 
   const split = splitFitCommandArgs(args);
@@ -1814,12 +1855,13 @@ bot.command("fit", async (ctx) => {
   }
 
   if (!split.rest) {
-    const { reply } = await startSession(ctx.from.id, split.logDate);
-    return ctx.reply(reply);
+    return replyFitnessLogResult(
+      ctx,
+      await startSession(ctx.from.id, split.logDate),
+    );
   }
 
-  const result = await submitQuickLog(ctx.from.id, args);
-  return ctx.reply(result.reply);
+  return replyFitnessLogResult(ctx, await submitQuickLog(ctx.from.id, args));
 });
 
 bot.command("cancelfit", async (ctx) => {
@@ -1848,7 +1890,10 @@ bot.command("fithistory", async (ctx) => {
   }
 
   const logs = await getLogHistory(weeks);
-  return ctx.reply(formatLogHistory(logs, weeks), { parse_mode: "HTML" });
+  return ctx.reply(formatLogHistory(logs, weeks), {
+    parse_mode: "HTML",
+    ...nextStepsMarkup([NEXT_STEP.logFitness]),
+  });
 });
 
 bot.command("wordme", async (ctx) => {
@@ -1993,7 +2038,10 @@ bot.command("addtodo", async (ctx) => {
   const due = todo.due_at
     ? `\nDue reminder set.`
     : "";
-  return ctx.reply(`✅ Added #${todo.id} to #${todo.list_slug}: ${todo.title}${due}`);
+  return ctx.reply(
+    `✅ Added #${todo.id} to #${todo.list_slug}: ${todo.title}${due}`,
+    nextStepsMarkup([NEXT_STEP.openTodos, NEXT_STEP.addTodo]),
+  );
 });
 
 bot.command("todos", async (ctx) => {
@@ -2019,7 +2067,10 @@ bot.command("tododone", async (ctx) => {
   if (Number.isNaN(id)) return ctx.reply("Usage: /tododone <id>");
   const todo = await setTodoDone(id, true);
   if (!todo) return ctx.reply(`No todo #${id}.`);
-  return ctx.reply(`✅ #${todo.id} done.`);
+  return ctx.reply(
+    `✅ #${todo.id} done.`,
+    nextStepsMarkup([NEXT_STEP.openTodos]),
+  );
 });
 
 bot.command("todoundone", async (ctx) => {
@@ -2028,7 +2079,10 @@ bot.command("todoundone", async (ctx) => {
   if (Number.isNaN(id)) return ctx.reply("Usage: /todoundone <id>");
   const todo = await setTodoDone(id, false);
   if (!todo) return ctx.reply(`No todo #${id}.`);
-  return ctx.reply(`⏳ #${todo.id} is open again.`);
+  return ctx.reply(
+    `⏳ #${todo.id} is open again.`,
+    nextStepsMarkup([NEXT_STEP.openTodos]),
+  );
 });
 
 bot.command("canceltodo", async (ctx) => {
@@ -2037,7 +2091,10 @@ bot.command("canceltodo", async (ctx) => {
   if (Number.isNaN(id)) return ctx.reply("Usage: /canceltodo <id>");
   const todo = await cancelTodo(id);
   if (!todo) return ctx.reply(`No todo #${id}.`);
-  return ctx.reply(`🗑️ Deleted #${todo.id} ${todo.title}.`);
+  return ctx.reply(
+    `🗑️ Deleted #${todo.id} ${todo.title}.`,
+    nextStepsMarkup([NEXT_STEP.openTodos]),
+  );
 });
 
 bot.command("todomove", async (ctx) => {
@@ -2050,7 +2107,10 @@ bot.command("todomove", async (ctx) => {
   if (Number.isNaN(id)) return ctx.reply("Usage: /todomove <id> shopping");
   const todo = await moveTodo(id, parts[1]);
   if (!todo) return ctx.reply(`No todo #${id}.`);
-  return ctx.reply(`📦 Moved #${todo.id} to #${todo.list_slug}.`);
+  return ctx.reply(
+    `📦 Moved #${todo.id} to #${todo.list_slug}.`,
+    nextStepsMarkup([NEXT_STEP.openTodos]),
+  );
 });
 
 bot.command("remind", async (ctx) => {
@@ -2086,6 +2146,7 @@ bot.command("remind", async (ctx) => {
   return ctx.reply(
     `✅ Reminder #${reminder.id}: ${reminder.title}` +
       (reminder.recurrence ? ` · ${reminder.recurrence}` : ""),
+    nextStepsMarkup([NEXT_STEP.reminders, NEXT_STEP.addReminder]),
   );
 });
 
@@ -2100,7 +2161,10 @@ bot.command("cancelremind", async (ctx) => {
   if (Number.isNaN(id)) return ctx.reply("Usage: /cancelremind <id>");
   const reminder = await cancelReminder(id);
   if (!reminder) return ctx.reply(`No pending reminder #${id}.`);
-  return ctx.reply(`🗑️ Cancelled reminder #${reminder.id}.`);
+  return ctx.reply(
+    `🗑️ Cancelled reminder #${reminder.id}.`,
+    nextStepsMarkup([NEXT_STEP.reminders]),
+  );
 });
 
 bot.command("canceltask", async (ctx) => {

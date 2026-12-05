@@ -44,6 +44,7 @@ import {
   paymentQrFile,
   paymentQrKeyboard,
 } from "./payment-qr";
+import { NEXT_STEP, nextStepsMarkup } from "./next-steps";
 
 export type { CronJobResult } from "./cron-job-result";
 export { formatCronJobReply } from "./cron-job-result";
@@ -118,7 +119,11 @@ export async function runFitnessReminderCron(options: {
   const message = buildMorningReminderMessage();
   if (!dryRun) {
     const api = await getBotApi();
-    await api.sendMessage(ownerId, message);
+    await api.sendMessage(
+      ownerId,
+      message,
+      nextStepsMarkup([NEXT_STEP.logFitness]),
+    );
   }
 
   return {

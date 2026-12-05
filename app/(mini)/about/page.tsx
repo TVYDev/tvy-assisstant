@@ -56,7 +56,7 @@ export default function AboutPage() {
               </ul>
             </>
           )}
-          <p className="opacity-70">Built by Vannyou. Powered by Next.js and daisyUI.</p>
+          <p className="opacity-70">Built by Vannyou.</p>
         </div>
       </div>
     </>

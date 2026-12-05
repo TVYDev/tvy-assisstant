@@ -295,6 +295,9 @@ describe("submitQuickLog", () => {
     expect(result.done).toBe(true);
     expect(result.reply).toContain("Logged for today");
     expect(result.reply).toContain("rest day");
+    expect(result.keyboard).toEqual([
+      [{ text: "📊 Fitness history", callback_data: "om:run:fithistory" }],
+    ]);
   });
 });
 
@@ -354,6 +357,9 @@ describe("startSession", () => {
       }),
     );
     expect(result.reply).toContain("weight");
+    expect(result.keyboard).toEqual([
+      [{ text: "❌ Cancel", callback_data: "om:run:cancelfit" }],
+    ]);
     expect(mockCancelTaskWizard).toHaveBeenCalledWith(12345);
   });
 });

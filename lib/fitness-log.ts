@@ -2,6 +2,7 @@ import { and, desc, eq, gte, lte } from "drizzle-orm";
 import { getDb } from "./db";
 import { dailyFitnessLogs, fitnessLogSessions } from "./db/schema";
 import { getConfig, setConfig } from "./youtube-subscription";
+import { NEXT_STEP, nextStepsKeyboard } from "./next-steps";
 
 const TIMEZONE = "Asia/Phnom_Penh";
 const SESSION_TTL_MS = 30 * 60 * 1000;
@@ -644,7 +645,7 @@ export async function getSession(
 export async function startSession(
   telegramUserId: number,
   targetLogDate?: string,
-): Promise<{ reply: string }> {
+): Promise<{ reply: string; keyboard?: FitnessLogKeyboard }> {
   const logDate = targetLogDate ?? todayInPhnomPenh();
   const dateError = validateLogDate(logDate);
   if (dateError) return { reply: dateError };
@@ -695,6 +696,7 @@ export async function startSession(
       `/fit ${logDate} 75.5 rest\n` +
       `/fit ${logDate} 75.5 skip\n` +
       `/fit ${logDate} 75.5 yes chest 45`,
+    keyboard: nextStepsKeyboard([NEXT_STEP.cancelFitness]),
   };
 }
 
@@ -750,6 +752,7 @@ async function saveAndConfirm(
   return {
     reply: formatLogConfirmation(saved, !!existing),
     done: true,
+    keyboard: nextStepsKeyboard([NEXT_STEP.fitnessHistory]),
   };
 }
 
