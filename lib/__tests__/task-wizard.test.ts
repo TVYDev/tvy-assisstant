@@ -126,6 +126,10 @@ describe("todo wizard", () => {
     });
     expect(result.done).toBe(true);
     expect(result.reply).toContain("#7");
+    expect(result.keyboard?.flat().map((b) => b.callback_data)).toEqual([
+      "om:run:todos",
+      "om:run:todo",
+    ]);
   });
 
   it("accepts a time chip after Today", async () => {
@@ -226,5 +230,9 @@ describe("reminder wizard", () => {
     expect(mockAddReminder).toHaveBeenCalled();
     expect(result.done).toBe(true);
     expect(result.reply).toContain("#10");
+    expect(result.keyboard?.flat().map((b) => b.callback_data)).toEqual([
+      "om:run:reminders",
+      "om:run:remind",
+    ]);
   });
 });

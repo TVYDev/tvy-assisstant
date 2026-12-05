@@ -13,6 +13,7 @@ import {
 } from "./reminder-time";
 import { addReminder, resolveTargetChatId } from "./reminders";
 import { addTodo, listTodoLists } from "./todos";
+import { NEXT_STEP, nextStepsKeyboard } from "./next-steps";
 
 export const TASK_WIZARD_CALLBACK_PREFIX = "tk";
 export const TASK_WIZARD_TIME_CHIPS = ["09:00", "12:00", "18:00", "20:00"] as const;
@@ -527,6 +528,7 @@ async function finishTodo(
   return {
     reply: `${prefix}✅ Added #${todo.id} to #${todo.list_slug}: ${todo.title}${dueLine}`,
     done: true,
+    keyboard: nextStepsKeyboard([NEXT_STEP.openTodos, NEXT_STEP.addTodo]),
   };
 }
 
@@ -714,6 +716,7 @@ async function finishReminder(
   return {
     reply: `✅ Reminder #${reminder.id}: ${reminder.title} — ${formatLocalDateTime(at, now)}${repeat}`,
     done: true,
+    keyboard: nextStepsKeyboard([NEXT_STEP.reminders, NEXT_STEP.addReminder]),
   };
 }
 
