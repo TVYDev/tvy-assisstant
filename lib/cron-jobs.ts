@@ -1,5 +1,3 @@
-import fs from "fs";
-import path from "path";
 import { InputFile } from "grammy";
 import {
   insertCurrentMonthForAll,
@@ -41,6 +39,11 @@ import {
 import { getDb } from "./db";
 import { words } from "./db/schema";
 import type { CronJobResult } from "./cron-job-result";
+import {
+  defaultPaymentQr,
+  paymentQrFile,
+  paymentQrKeyboard,
+} from "./payment-qr";
 
 export type { CronJobResult } from "./cron-job-result";
 export { formatCronJobReply } from "./cron-job-result";
@@ -68,8 +71,8 @@ export async function runYoutubeReminderCron(options: {
     resolveYoutubeFeeAnnouncement(),
   ]);
 
-  const qrPath = path.join(process.cwd(), "data", "qr.jpeg");
-  const file = new InputFile(fs.readFileSync(qrPath), "qr.jpeg");
+  const qr = defaultPaymentQr();
+  const file = paymentQrFile(qr);
   const caption = buildReminderMessage(owings, depositTotals, {
     feeAnnouncement: feeAnnouncement.text ?? undefined,
   });
@@ -78,6 +81,7 @@ export async function runYoutubeReminderCron(options: {
   await api.sendPhoto(groupChatId, file, {
     caption,
     parse_mode: REMINDER_PARSE_MODE,
+    reply_markup: paymentQrKeyboard(qr.id),
   });
 
   if (!dryRun && feeAnnouncement.scheduleIdToMark !== null) {
