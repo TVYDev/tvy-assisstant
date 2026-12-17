@@ -2,6 +2,27 @@ import { Bot, Keyboard, type Context } from "grammy";
 import { version } from "../package.json";
 import { getMiniAppUrl } from "./mini-app/url";
 import {
+  addKnownUsersInGroup,
+  buildMentionAllMessages,
+  GroupCodeTakenError,
+  deleteGroupCode,
+  findKnownTelegramUser,
+  forgetGroupMember,
+  formatGroupList,
+  formatMemberList,
+  getGroupByChatId,
+  getGroupByCode,
+  isInChat,
+  listGroups,
+  normalizeGroupCode,
+  parseSetGroupCodeArgs,
+  setGroupCode,
+  getGroupMembers,
+  isGroupChatType,
+  rememberGroupMembers,
+  type TelegramUserLike,
+} from "./group-members";
+import {
   formatYtGroupAlertsStatus,
   isYtGroupAlertsEnabled,
   setYtGroupAlertsEnabled,
@@ -579,6 +600,29 @@ if (miniAppUrl) {
       console.error("Failed to set Mini App menu button:", err);
     });
 }
+
+// Remember who is in each group so /all can mention them. The Bot API has no
+// "list members" call, so this records senders, joiners and leavers as they
+// show up. Without admin rights or privacy mode off, the bot only sees
+// commands, replies to it, and join/leave messages.
+bot.use(async (ctx, next) => {
+  const chat = ctx.chat;
+  const message = ctx.message;
+  if (chat && message && isGroupChatType(chat.type)) {
+    try {
+      const seen: TelegramUserLike[] = [];
+      if (message.from) seen.push(message.from);
+      if (message.new_chat_members) seen.push(...message.new_chat_members);
+      await rememberGroupMembers(chat.id, seen);
+      if (message.left_chat_member) {
+        await forgetGroupMember(chat.id, message.left_chat_member.id);
+      }
+    } catch (error) {
+      console.error("Failed to track group members:", error);
+    }
+  }
+  await next();
+});
 
 bot.command(
   [
@@ -2328,6 +2372,305 @@ bot.on("callback_query:data", async (ctx, next) => {
   const result = await advanceSession(ctx.from.id, input);
   await ctx.answerCallbackQuery();
   await replyFitnessLogResult(ctx, result);
+});
+
+bot.command(["all", "everyone"], async (ctx) => {
+  const chat = ctx.chat;
+  if (!isGroupChatType(chat.type)) {
+    return ctx.reply("/all only works in a group. 🦕");
+  }
+
+  // Admins are the one member list the Bot API gives out, so add them too.
+  try {
+    const admins = await ctx.api.getChatAdministrators(chat.id);
+    await rememberGroupMembers(
+      chat.id,
+      admins.map((a) => a.user),
+    );
+  } catch (error) {
+    console.error("Failed to load group admins for /all:", error);
+  }
+
+  let members = await getGroupMembers(chat.id);
+
+  // Users in telegram_users who are in this group but haven't been seen here
+  // yet: ask Telegram whether each one is a member, and add those who are.
+  try {
+    const known = await getAllTelegramUsers();
+    const added = await addKnownUsersInGroup(
+      chat.id,
+      known.map((u) => u.telegram_user_id),
+      new Set(members.map((m) => m.telegramUserId)),
+      (userId) => ctx.api.getChatMember(chat.id, userId),
+    );
+    if (added > 0) members = await getGroupMembers(chat.id);
+  } catch (error) {
+    console.error("Failed to add known users for /all:", error);
+  }
+
+  const messages = buildMentionAllMessages(members, {
+    excludeUserId: ctx.from?.id,
+    note: typeof ctx.match === "string" ? ctx.match : undefined,
+  });
+  if (messages.length === 0) {
+    return ctx.reply(
+      "I don't know anyone else here yet. 🦕 I can only mention people I've seen send a message or join the group.",
+    );
+  }
+
+  for (const text of messages) {
+    await ctx.reply(text, { parse_mode: "HTML" });
+  }
+});
+
+const MEMBER_COMMANDS_USAGE =
+  "In a group:\n" +
+  "/setgroupcode <code> — name this group so you can manage it from DM\n" +
+  "  (or in DM: /setgroupcode <group_chat_id> <code>)\n" +
+  "/addmember <shortcode|@username|user_id> [...] — add from your users list\n" +
+  "/addmember all — add everyone from your users list who is in the group\n" +
+  "/addmember (as a reply) — add the person you replied to\n" +
+  "/removemember <shortcode|@username|user_id> [...] or as a reply\n" +
+  "/members — show the group's /all list\n" +
+  "\n" +
+  "In DM with Dino, put the group code first:\n" +
+  "/addmember <group_code> <shortcode|@username|user_id|all> [...]\n" +
+  "/removemember <group_code> <shortcode|@username|user_id> [...]\n" +
+  "/members <group_code>\n" +
+  "/groups — list group codes\n" +
+  "/delgroupcode <group_code> — forget a code";
+
+function commandArgs(ctx: Context): string[] {
+  return typeof ctx.match === "string"
+    ? ctx.match.split(/[\s,]+/).filter(Boolean)
+    : [];
+}
+
+interface MemberCommandTarget {
+  chatId: number;
+  /** Shown in replies when the command came from DM. */
+  label: string | null;
+  args: string[];
+}
+
+/**
+ * Owner-only. In a group, the target is that group. In DM, the first
+ * argument is a group code set with /setgroupcode.
+ */
+async function memberCommandTarget(
+  ctx: Context,
+): Promise<MemberCommandTarget | null> {
+  if (!isOwner(ctx)) {
+    await notBossReply(ctx);
+    return null;
+  }
+  const args = commandArgs(ctx);
+  if (ctx.chat && isGroupChatType(ctx.chat.type)) {
+    return { chatId: ctx.chat.id, label: null, args };
+  }
+
+  const [code, ...rest] = args;
+  if (!code) {
+    await ctx.reply(MEMBER_COMMANDS_USAGE);
+    return null;
+  }
+  const group = await getGroupByCode(code);
+  if (!group) {
+    await ctx.reply(`Unknown group code "${code}". /groups lists them.`);
+    return null;
+  }
+  return { chatId: group.chatId, label: group.title ?? group.code, args: rest };
+}
+
+function inGroup(label: string | null): string {
+  return label ? ` (${label})` : "";
+}
+
+const SET_GROUP_CODE_USAGE =
+  "Usage:\n" +
+  "In DM: /setgroupcode <group_chat_id> <code>\n" +
+  "  e.g. /setgroupcode -1001234567890 family\n" +
+  "In the group: /setgroupcode <code>\n" +
+  "Codes are 1–32 letters, numbers, _ or -. Send /setgroupcode in a group to see its chat id.";
+
+async function saveGroupCode(
+  ctx: Context,
+  code: string,
+  chatId: number,
+  title: string | null,
+): Promise<boolean> {
+  try {
+    await setGroupCode(code, chatId, title);
+    return true;
+  } catch (error) {
+    if (error instanceof GroupCodeTakenError) {
+      await ctx.reply(`"${code}" is already used by another group. Pick another code.`);
+      return false;
+    }
+    throw error;
+  }
+}
+
+bot.command("setgroupcode", async (ctx) => {
+  if (!isOwner(ctx)) return notBossReply(ctx);
+  const chat = ctx.chat;
+  const args = commandArgs(ctx);
+
+  // In DM: /setgroupcode <group_chat_id> <code>
+  if (!isGroupChatType(chat.type)) {
+    const parsed = parseSetGroupCodeArgs(args);
+    if (!parsed.ok) {
+      if (parsed.error === "chat_id") {
+        return ctx.reply(
+          "Group chat ids are negative, e.g. -1001234567890. Send /setgroupcode in the group to see its id.",
+        );
+      }
+      return ctx.reply(SET_GROUP_CODE_USAGE);
+    }
+
+    // Make sure the group exists and Dino is in it, and get its name.
+    let title: string | null = null;
+    try {
+      const group = await ctx.api.getChat(parsed.chatId);
+      if (!isGroupChatType(group.type)) {
+        return ctx.reply(`${parsed.chatId} isn't a group.`);
+      }
+      title = ("title" in group ? group.title : undefined) ?? null;
+    } catch {
+      return ctx.reply(
+        `I can't reach group ${parsed.chatId}. Check the id, and add me to the group first.`,
+      );
+    }
+
+    if (!(await saveGroupCode(ctx, parsed.code, parsed.chatId, title))) return;
+    return ctx.reply(
+      `🏷 ${title ?? parsed.chatId} now has the code "${parsed.code}".\n` +
+        `Try /addmember ${parsed.code} all`,
+    );
+  }
+
+  // In the group: /setgroupcode <code>
+  const raw = args[0];
+  if (!raw) {
+    const current = await getGroupByChatId(chat.id);
+    return ctx.reply(
+      `This group's chat id is ${chat.id}.\n` +
+        (current
+          ? `Its code is "${current.code}". /setgroupcode <code> to change it.`
+          : "It has no code yet. /setgroupcode <code> to set one."),
+    );
+  }
+  const code = normalizeGroupCode(raw);
+  if (!code) return ctx.reply(SET_GROUP_CODE_USAGE);
+
+  const title = ("title" in chat ? chat.title : undefined) ?? null;
+  if (!(await saveGroupCode(ctx, code, chat.id, title))) return;
+  return ctx.reply(
+    `🏷 This group's code is now "${code}". In DM with me: /addmember ${code} <shortcode>`,
+  );
+});
+
+bot.command("groups", async (ctx) => {
+  if (!isOwner(ctx)) return notBossReply(ctx);
+  return ctx.reply(formatGroupList(await listGroups()), { parse_mode: "HTML" });
+});
+
+bot.command("delgroupcode", async (ctx) => {
+  if (!isOwner(ctx)) return notBossReply(ctx);
+  const code = commandArgs(ctx)[0];
+  if (!code) return ctx.reply("Usage: /delgroupcode <group_code>");
+  return ctx.reply(
+    (await deleteGroupCode(code))
+      ? `🗑 Forgot group code "${code}". The group's /all list is kept.`
+      : `Unknown group code "${code}". /groups lists them.`,
+  );
+});
+
+bot.command("addmember", async (ctx) => {
+  const target = await memberCommandTarget(ctx);
+  if (!target) return;
+  const { chatId, label, args } = target;
+  const repliedTo = label === null ? ctx.message?.reply_to_message?.from : undefined;
+
+  if (args.length === 1 && args[0].toLowerCase() === "all") {
+    const known = await getAllTelegramUsers();
+    const listed = await getGroupMembers(chatId);
+    const added = await addKnownUsersInGroup(
+      chatId,
+      known.map((u) => u.telegram_user_id),
+      new Set(listed.map((m) => m.telegramUserId)),
+      (userId) => ctx.api.getChatMember(chatId, userId),
+    );
+    return ctx.reply(
+      added > 0
+        ? `✅ Added ${added} ${added === 1 ? "person" : "people"} from your users list${inGroup(label)}.`
+        : `Nobody new${inGroup(label)}: everyone from your users list who is in the group is already on the list.`,
+    );
+  }
+
+  if (args.length === 0) {
+    if (!repliedTo) return ctx.reply(MEMBER_COMMANDS_USAGE);
+    if (repliedTo.is_bot) return ctx.reply("That's a bot, so I'll leave it out. 🦕");
+    await rememberGroupMembers(chatId, [repliedTo]);
+    return ctx.reply(`✅ Added ${repliedTo.first_name} to this group's /all list.`);
+  }
+
+  const lines: string[] = label ? [`👥 ${label}`] : [];
+  for (const arg of args) {
+    const user = await findKnownTelegramUser(arg);
+    if (!user) {
+      lines.push(`❓ ${arg}: not in your users list, or has no Telegram user id`);
+      continue;
+    }
+    try {
+      const member = await ctx.api.getChatMember(chatId, user.telegramUserId);
+      if (!isInChat(member)) {
+        lines.push(`🚫 ${arg}: ${user.firstName} isn't in the group`);
+        continue;
+      }
+      await rememberGroupMembers(chatId, [member.user]);
+      lines.push(`✅ ${arg}: added ${member.user.first_name}`);
+    } catch {
+      lines.push(`🚫 ${arg}: ${user.firstName} isn't in the group`);
+    }
+  }
+  return ctx.reply(lines.join("\n"));
+});
+
+bot.command("removemember", async (ctx) => {
+  const target = await memberCommandTarget(ctx);
+  if (!target) return;
+  const { chatId, label, args } = target;
+  const repliedTo = label === null ? ctx.message?.reply_to_message?.from : undefined;
+
+  if (args.length === 0) {
+    if (!repliedTo) return ctx.reply(MEMBER_COMMANDS_USAGE);
+    await forgetGroupMember(chatId, repliedTo.id);
+    return ctx.reply(`🗑 Removed ${repliedTo.first_name} from this group's /all list.`);
+  }
+
+  const lines: string[] = label ? [`👥 ${label}`] : [];
+  for (const arg of args) {
+    const user = await findKnownTelegramUser(arg);
+    if (!user) {
+      lines.push(`❓ ${arg}: not in your users list, or has no Telegram user id`);
+      continue;
+    }
+    await forgetGroupMember(chatId, user.telegramUserId);
+    lines.push(`🗑 ${arg}: removed ${user.firstName}`);
+  }
+  return ctx.reply(lines.join("\n"));
+});
+
+bot.command("members", async (ctx) => {
+  const target = await memberCommandTarget(ctx);
+  if (!target) return;
+
+  const list = formatMemberList(await getGroupMembers(target.chatId));
+  const text = target.label ? `${list}\n\nGroup: ${target.label}` : list;
+  for (const chunk of splitTelegramText(text)) {
+    await ctx.reply(chunk, { parse_mode: "HTML" });
+  }
 });
 
 bot.command("help", async (ctx) => {
