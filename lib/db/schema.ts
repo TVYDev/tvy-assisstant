@@ -8,6 +8,7 @@ import {
   integer,
   numeric,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -226,6 +227,26 @@ export const taskWizardSessions = pgTable("task_wizard_sessions", {
   step: text("step").notNull(),
   payload: text("payload").notNull().default("{}"),
   expiresAt: timestamp("expires_at", { withTimezone: true, mode: "string" }).notNull(),
+  ...timestamps,
+});
+
+export const groupMembers = pgTable(
+  "group_members",
+  {
+    chatId: bigint("chat_id", { mode: "number" }).notNull(),
+    telegramUserId: bigint("telegram_user_id", { mode: "number" }).notNull(),
+    telegramUsername: text("telegram_username"),
+    firstName: text("first_name").notNull(),
+    lastName: text("last_name"),
+    ...timestamps,
+  },
+  (t) => [primaryKey({ columns: [t.chatId, t.telegramUserId] })],
+);
+
+export const groupChats = pgTable("group_chats", {
+  code: text("code").primaryKey(),
+  chatId: bigint("chat_id", { mode: "number" }).notNull().unique(),
+  title: text("title"),
   ...timestamps,
 });
 

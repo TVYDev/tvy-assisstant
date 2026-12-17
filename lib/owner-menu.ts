@@ -100,6 +100,7 @@ export const PUBLIC_HELP_TEXT =
   "  /owe — check your balance with Vannyou\n" +
   "  /qr — get KHQR code to pay Vannyou\n" +
   "  /about — learn about Dino (aka Nailong) & current version\n" +
+  "  /all [message] — mention everyone in the group\n" +
   "  /help — show this help message";
 
 export const OWNER_HELP_TEXT =
@@ -111,6 +112,7 @@ export const OWNER_HELP_TEXT =
   "  /owe — check your balance\n" +
   "  /qr — get KHQR payment QR code\n" +
   "  /about — about Dino (aka Nailong) & version\n" +
+  "  /all [message] — mention everyone in the group\n" +
   "  /help — show this help message\n" +
   "\n" +
   "💸 Debt management:\n" +
@@ -156,9 +158,9 @@ export const OWNER_HELP_TEXT =
   "  /ytpaidall <shortcode> [amount|deposit]\n" +
   "    → Mark ALL months paid; optional amount or deposit\n" +
   "  /ytunpaidall <shortcode>\n" +
+  "    → Mark ALL months as unpaid (1 group notification)\n" +
   "  /ytalert [on|off]\n" +
   "    → Post paid/unpaid in the YouTube group (default on)\n" +
-  "    → Mark ALL months as unpaid (1 group notification)\n" +
   "  /ytfees\n" +
   "    → List YouTube fee schedules (effective / expiry dates)\n" +
   "  /addytfee <amount> <from YYYY-MM-DD> [to YYYY-MM-DD]\n" +
@@ -167,6 +169,20 @@ export const OWNER_HELP_TEXT =
   "    → Preview monthly YouTube reminder (QR + list) in this chat\n" +
   "  /previewowe <shortcode>\n" +
   "    → Preview /owe message for a user by shortcode\n" +
+  "  /setgroupcode <group_chat_id> <code>\n" +
+  "    → Create or rename a group's code from this DM (Dino must be in it)\n" +
+  "    → Or in the group: /setgroupcode <code>; no code shows its chat id\n" +
+  "  /groups\n" +
+  "    → List group codes\n" +
+  "  /delgroupcode <group_code>\n" +
+  "    → Forget a group code (its /all list is kept)\n" +
+  "  /addmember <group_code> <shortcode|@username|user_id|all> [...]\n" +
+  "    → Add people from your users list to a group's /all list\n" +
+  "    → In the group itself, leave out the code (or reply to someone)\n" +
+  "  /removemember <group_code> <shortcode|@username|user_id> [...]\n" +
+  "    → Take people off a group's /all list\n" +
+  "  /members <group_code>\n" +
+  "    → Show who /all will mention in that group\n" +
   "  /stickerid\n" +
   "    → Sticker file_id lookup (owner DM only)\n" +
   "  /menu\n" +
@@ -273,6 +289,7 @@ const PUBLIC_COMMANDS = [
   { command: "owe", description: "Check your balance with Vannyou" },
   { command: "qr", description: "Get KHQR code to pay Vannyou" },
   { command: "about", description: "About Dino & version" },
+  { command: "all", description: "Mention everyone in this group" },
   { command: "help", description: "Help" },
 ] as const;
 
@@ -288,6 +305,11 @@ const OWNER_COMMANDS = [
   { command: "ytpaid", description: "Mark YouTube month(s) paid" },
   { command: "ytfees", description: "List YouTube fee schedules" },
   { command: "ytalert", description: "Toggle YouTube group paid/unpaid alerts" },
+  { command: "setgroupcode", description: "Set a group's code: <group_chat_id> <code>" },
+  { command: "groups", description: "List group codes for /all lists" },
+  { command: "addmember", description: "Add people to a group's /all list" },
+  { command: "removemember", description: "Remove people from a group's /all list" },
+  { command: "members", description: "Show a group's /all list" },
   { command: "previewowe", description: "Preview /owe for a shortcode" },
   { command: "stickerid", description: "Get Telegram sticker file_id" },
   { command: "fit", description: "Log daily weight and gym session" },
