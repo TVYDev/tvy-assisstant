@@ -8,6 +8,7 @@ import {
   removeWordGroupAction,
   runCronAction,
   setWordSendToMeAction,
+  setYtGroupAlertsAction,
   toggleWordUserAction,
   updateStickerAction,
   updateUserAction,
@@ -232,6 +233,27 @@ export default function MorePage() {
                   </div>
                 );
               })}
+            </div>
+          </section>
+
+          <section className="card bg-base-100 border border-base-300">
+            <div className="card-body py-4">
+              <h2 className="card-title text-base">YouTube group alerts</h2>
+              <p className="text-xs opacity-70">
+                When on, marking someone&apos;s YouTube paid or unpaid posts a message in the group.
+                The monthly reminder posts either way.
+              </p>
+              <label className="label cursor-pointer justify-start gap-3">
+                <input
+                  type="checkbox"
+                  className="toggle toggle-primary"
+                  checked={data.ytGroupAlerts}
+                  onChange={(event) =>
+                    void run(() => setYtGroupAlertsAction(initData, event.target.checked))
+                  }
+                />
+                <span className="label-text">Post paid/unpaid in the group</span>
+              </label>
             </div>
           </section>
 

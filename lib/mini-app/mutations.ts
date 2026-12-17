@@ -48,6 +48,7 @@ import {
   setTodoDone,
 } from "../todos";
 import { addYoutubeFeeSchedule, getUnpaidYoutubeOwing } from "../youtube-fee";
+import { isYtGroupAlertsEnabled, setYtGroupAlertsEnabled } from "../yt-group-alerts";
 import {
   bulkToggleYouTubeMonthsPaid,
   markYouTubePaid,
@@ -83,6 +84,7 @@ function settlementTail(input: SettleInput) {
 async function notifyYoutubeGroup(message: string): Promise<void> {
   const chatId = process.env.YOUTUBE_GROUP_CHAT_ID;
   if (!chatId) return;
+  if (!(await isYtGroupAlertsEnabled())) return;
   const { bot } = await import("../bot");
   await bot.api.sendMessage(chatId, message);
 }
@@ -412,6 +414,11 @@ export async function ownerUpdateSticker(input: {
   const command = parseConfigurableCommandKey(input.command);
   if (!command) throw new MiniAppError("Unknown command.");
   await updateCommandFollowupStickerRule(command, input.patch);
+}
+
+export async function ownerSetYtGroupAlerts(enabled: boolean): Promise<boolean> {
+  await setYtGroupAlertsEnabled(enabled);
+  return enabled;
 }
 
 export async function ownerSetWordSendToOwner(enabled: boolean): Promise<boolean> {

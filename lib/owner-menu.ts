@@ -27,7 +27,8 @@ export const OWNER_MENU_YT_TEXT =
   "<code>/ytpaid BSR 2026-06 deposit</code> — pay from deposit\n" +
   "<code>/ytpaidall BSR deposit</code> — mark all paid\n" +
   "<code>/ytunpaid BSR 2026-06</code> — mark unpaid\n" +
-  "<code>/addytfee 1.49 2026-07-01</code> — new rate";
+  "<code>/addytfee 1.49 2026-07-01</code> — new rate\n" +
+  "<code>/ytalert on|off</code> — post paid/unpaid in the group";
 
 export const OWNER_MENU_USER_TEXT =
   "👥 <b>Users</b>\n\n" +
@@ -155,6 +156,8 @@ export const OWNER_HELP_TEXT =
   "  /ytpaidall <shortcode> [amount|deposit]\n" +
   "    → Mark ALL months paid; optional amount or deposit\n" +
   "  /ytunpaidall <shortcode>\n" +
+  "  /ytalert [on|off]\n" +
+  "    → Post paid/unpaid in the YouTube group (default on)\n" +
   "    → Mark ALL months as unpaid (1 group notification)\n" +
   "  /ytfees\n" +
   "    → List YouTube fee schedules (effective / expiry dates)\n" +
@@ -284,6 +287,7 @@ const OWNER_COMMANDS = [
   { command: "allowe", description: "Summary of everyone who owes" },
   { command: "ytpaid", description: "Mark YouTube month(s) paid" },
   { command: "ytfees", description: "List YouTube fee schedules" },
+  { command: "ytalert", description: "Toggle YouTube group paid/unpaid alerts" },
   { command: "previewowe", description: "Preview /owe for a shortcode" },
   { command: "stickerid", description: "Get Telegram sticker file_id" },
   { command: "fit", description: "Log daily weight and gym session" },
@@ -342,6 +346,8 @@ export function ownerYtMenuKeyboard(): InlineKeyboard {
   return new InlineKeyboard()
     .text("📺 Fee schedules", "om:run:ytfees")
     .text("🔔 YT reminder", "om:run:previewytreminder")
+    .row()
+    .text("📣 Group alerts", "om:run:ytalert")
     .row()
     .text("« Main menu", "om:main");
 }

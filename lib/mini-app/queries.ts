@@ -47,6 +47,7 @@ import {
   type TelegramUserRow,
 } from "../youtube-subscription";
 import type { MiniAppSession } from "./auth";
+import { isYtGroupAlertsEnabled } from "../yt-group-alerts";
 
 export type SessionPayload = MiniAppSession & { version: string };
 
@@ -206,23 +207,41 @@ export async function getMorePayload(): Promise<{
   shortcodes: string[];
   wordRecipients: Awaited<ReturnType<typeof getWordRecipients>>;
   sendWordToOwner: boolean;
+  ytGroupAlerts: boolean;
 }> {
-  const [users, fees, stickers, shortcodes, wordRecipients, sendWordToOwner] =
-    await Promise.all([
-      getAllTelegramUsers(),
-      getYoutubeFeeSchedules(),
-      getCommandFollowupStickerConfig(),
-      getKnownShortcodes(),
-      getWordRecipients(),
-      isWordLessonSentToOwner(),
-    ]);
+  const [
+    users,
+    fees,
+    stickers,
+    shortcodes,
+    wordRecipients,
+    sendWordToOwner,
+    ytGroupAlerts,
+  ] = await Promise.all([
+    getAllTelegramUsers(),
+    getYoutubeFeeSchedules(),
+    getCommandFollowupStickerConfig(),
+    getKnownShortcodes(),
+    getWordRecipients(),
+    isWordLessonSentToOwner(),
+    isYtGroupAlertsEnabled(),
+  ]);
   let currentFee = 0;
   try {
     currentFee = await getCurrentYoutubeMonthlyFee();
   } catch {
     currentFee = 0;
   }
-  return { users, fees, currentFee, stickers, shortcodes, wordRecipients, sendWordToOwner };
+  return {
+    users,
+    fees,
+    currentFee,
+    stickers,
+    shortcodes,
+    wordRecipients,
+    sendWordToOwner,
+    ytGroupAlerts,
+  };
 }
 
 export type { TodoRecord };
