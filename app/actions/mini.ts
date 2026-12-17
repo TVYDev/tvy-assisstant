@@ -115,6 +115,10 @@ export async function logFitnessAction(
   return runOwner(initData, () => mutations.ownerLogFitness(input));
 }
 
+export async function setYtGroupAlertsAction(initData: string, enabled: boolean) {
+  return runOwner(initData, () => mutations.ownerSetYtGroupAlerts(enabled));
+}
+
 export async function setGymReminderAction(initData: string, enabled: boolean) {
   return runOwner(initData, () => mutations.ownerSetGymReminder(enabled));
 }

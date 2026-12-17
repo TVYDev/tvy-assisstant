@@ -2,6 +2,11 @@ import { Bot, Keyboard, type Context } from "grammy";
 import { version } from "../package.json";
 import { getMiniAppUrl } from "./mini-app/url";
 import {
+  formatYtGroupAlertsStatus,
+  isYtGroupAlertsEnabled,
+  setYtGroupAlertsEnabled,
+} from "./yt-group-alerts";
+import {
   NEXT_STEP,
   PUBLIC_NEXT_STEP_PREFIX,
   nextStepsMarkup,
@@ -431,6 +436,19 @@ function taskWizardContext(ctx: {
   return {
     ownerId: OWNER_ID,
     chatId: ctx.chat?.id ?? OWNER_ID,
+  };
+}
+
+function ytGroupAlertsMarkup() {
+  return {
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "🔔 Alerts ON", callback_data: "om:run:ytalert:on" },
+          { text: "🔕 Alerts OFF", callback_data: "om:run:ytalert:off" },
+        ],
+      ],
+    },
   };
 }
 
@@ -1044,6 +1062,7 @@ async function notifyYtGroup(
   paid: boolean,
 ): Promise<void> {
   if (!YOUTUBE_GROUP_CHAT_ID) return;
+  if (!(await isYtGroupAlertsEnabled())) return;
   const handle = await getTelegramUsernameByShortcode(shortcode);
   const mention = handle ? `@${handle}` : shortcode;
   const msg = paid
@@ -1062,6 +1081,7 @@ async function notifyYtGroupBulk(
   paid: boolean,
 ): Promise<void> {
   if (!YOUTUBE_GROUP_CHAT_ID || !months.length) return;
+  if (!(await isYtGroupAlertsEnabled())) return;
   const handle = await getTelegramUsernameByShortcode(shortcode);
   const mention = handle ? `@${handle}` : shortcode;
   const monthList = months.join(", ");
@@ -1523,6 +1543,19 @@ bot.callbackQuery(/^om:/, async (ctx) => {
       });
       break;
     }
+    case "om:run:ytalert":
+      await ctx.reply(
+        formatYtGroupAlertsStatus(await isYtGroupAlertsEnabled()),
+        ytGroupAlertsMarkup(),
+      );
+      break;
+    case "om:run:ytalert:on":
+    case "om:run:ytalert:off": {
+      const enabled = data === "om:run:ytalert:on";
+      await setYtGroupAlertsEnabled(enabled);
+      await ctx.reply(formatYtGroupAlertsStatus(enabled), ytGroupAlertsMarkup());
+      break;
+    }
     case "om:run:gymreminder": {
       const enabled = await isGymMotivationReminderEnabled();
       await ctx.reply(
@@ -1950,6 +1983,25 @@ bot.command("wordgroup", async (ctx) => {
   return ctx.reply(remove ? `Removed ${raw}.\n\n${view.text}` : `Added ${raw}.\n\n${view.text}`, {
     parse_mode: "HTML",
   });
+});
+
+bot.command("ytalert", async (ctx) => {
+  if (!isOwner(ctx)) return notBossReply(ctx);
+
+  const arg = (ctx.match?.trim() ?? "").toLowerCase();
+  if (arg === "on" || arg === "off") {
+    const enabled = arg === "on";
+    await setYtGroupAlertsEnabled(enabled);
+    return ctx.reply(formatYtGroupAlertsStatus(enabled), ytGroupAlertsMarkup());
+  }
+  if (arg) {
+    return ctx.reply("Usage:\n/ytalert — show status\n/ytalert on\n/ytalert off");
+  }
+
+  return ctx.reply(
+    formatYtGroupAlertsStatus(await isYtGroupAlertsEnabled()),
+    ytGroupAlertsMarkup(),
+  );
 });
 
 bot.command("gymreminder", async (ctx) => {
