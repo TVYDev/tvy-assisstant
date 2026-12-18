@@ -53,4 +53,5 @@ A push to `main` runs the tests and then deploys to Vercel production through Gi
 
 - The env vars are listed in `.env.example`: `BOT_TOKEN`, `WEBHOOK_URL` (the HTTPS origin of the Mini App, without `/api/telegram`), `OWNER_TELEGRAM_ID`, `YOUTUBE_GROUP_CHAT_ID`, `CRON_SECRET` and `DATABASE_URL`.
 - Payment QR images live in `data/` and are listed in `PAYMENT_QRS` in `lib/payment-qr.ts`. The first entry is the default, which `/qr`, the YouTube reminder and the Mini App use. When there is more than one, `qr:<id>` buttons swap the image in place.
+- Video links (`lib/video-links.ts`): in groups turned on with `/videolinks on`, TikTok and Facebook reel links get the video posted back. TikTok goes through tikwm.com, Facebook through the public page HTML, and the optional `COBALT_API_URL`/`COBALT_API_KEY` cobalt instance is the fallback for both. The download runs in `after()` so the webhook answers first. The bot must have privacy mode off, or be a group admin, to see the links.
 - The README mentions `data/debts.json`, but that file is out of date. Debts are stored in Postgres.
