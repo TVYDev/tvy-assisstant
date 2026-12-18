@@ -9,6 +9,8 @@ import {
   classifyVideoUrl,
   downloadMedia,
   extractFacebookVideoUrl,
+  formatDownloadProgress,
+  formatVideoLinkError,
   findVideoLinks,
   findVideoLinksInMessage,
   resolveFacebook,
@@ -16,6 +18,7 @@ import {
   resolveVideoLink,
   sendVideosForLinks,
 } from "../video-links";
+import { buildMp4 } from "./mp4-fixture";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -267,45 +270,114 @@ describe("buildVideoCaption", () => {
   });
 });
 
+describe("progress text", () => {
+  it("shows percent and a bar when the size is known", () => {
+    expect(formatDownloadProgress("tiktok", 4.5 * 1024 * 1024, 9 * 1024 * 1024)).toBe(
+      "⬇️ Downloading the TikTok video… 50%\n▓▓▓▓▓░░░░░ 4.5 / 9.0 MB",
+    );
+  });
+
+  it("shows MB so far when the size is unknown", () => {
+    expect(formatDownloadProgress("facebook", 2 * 1024 * 1024, null)).toBe(
+      "⬇️ Downloading the Facebook video… 2.0 MB",
+    );
+  });
+
+  it("says why it failed", () => {
+    expect(formatVideoLinkError("tiktok", "download", new MediaTooLargeError())).toContain(
+      "over 50 MB",
+    );
+    expect(formatVideoLinkError("facebook", "resolve", new Error("x"))).toContain(
+      "private or deleted",
+    );
+    expect(formatVideoLinkError("tiktok", "upload", new Error("x"))).toContain(
+      "Telegram didn't accept",
+    );
+  });
+});
+
+describe("downloadMedia progress", () => {
+  it("reports bytes received and the total", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(bytesResponse(10, { "content-length": "10" }));
+    const onProgress = vi.fn();
+    await downloadMedia("https://x", { fetchImpl, onProgress });
+    expect(onProgress).toHaveBeenLastCalledWith(10, 10);
+  });
+});
+
 describe("sendVideosForLinks", () => {
   function fakeApi() {
     return {
       sendChatAction: vi.fn().mockResolvedValue(true),
       sendVideo: vi.fn().mockResolvedValue({}),
       sendMediaGroup: vi.fn().mockResolvedValue([]),
-      sendMessage: vi.fn().mockResolvedValue({}),
+      sendMessage: vi.fn().mockResolvedValue({ message_id: 99 }),
+      editMessageText: vi.fn().mockResolvedValue({}),
+      deleteMessage: vi.fn().mockResolvedValue(true),
     };
   }
 
-  it("replies to the message with the downloaded video", async () => {
+  it("says it got the link, shows progress, posts the video with its real size, then removes the status", async () => {
     const api = fakeApi();
+    const video = buildMp4(1080, 1920, 15);
     const fetchImpl = vi
       .fn()
       .mockResolvedValueOnce(
         jsonResponse({ code: 0, data: { play: "https://cdn/v.mp4", author: { unique_id: "cat" } } }),
       )
-      .mockResolvedValueOnce(bytesResponse(5));
+      .mockResolvedValueOnce(new Response(video, { headers: { "content-length": String(video.length) } }));
 
     await sendVideosForLinks(
       api as never,
       -100,
       7,
       [{ platform: "tiktok", url: "https://vt.tiktok.com/A1" }],
-      { fetchImpl, env: {} },
+      { fetchImpl, env: {}, progressIntervalMs: 0 },
     );
 
-    expect(api.sendVideo).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage).toHaveBeenCalledTimes(1);
+    expect(api.sendMessage.mock.calls[0][1]).toBe("📥 Got the TikTok link! Finding the video…");
+    expect(api.sendMessage.mock.calls[0][2]).toMatchObject({ reply_parameters: { message_id: 7 } });
+
+    const edits = api.editMessageText.mock.calls.map((c) => c[2]);
+    expect(edits.some((t) => t.includes("100%"))).toBe(true);
+    expect(edits.at(-1)).toBe("⬆️ Sending the TikTok video to the group…");
+
     const [chatId, , options] = api.sendVideo.mock.calls[0];
     expect(chatId).toBe(-100);
     expect(options).toMatchObject({
       caption: "🎬 TikTok · @cat",
+      width: 1080,
+      height: 1920,
+      duration: 15,
       reply_parameters: { message_id: 7, allow_sending_without_reply: true },
     });
-    expect(api.sendMessage).not.toHaveBeenCalled();
+    expect(api.deleteMessage).toHaveBeenCalledWith(-100, 99);
   });
 
-  it("posts a short note when a video can't be fetched", async () => {
+  it("turns the status message into the error when a video can't be found", async () => {
     const api = fakeApi();
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("<html>Log in</html>"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(
+      api as never,
+      -100,
+      7,
+      [{ platform: "facebook", url: "https://www.facebook.com/reel/42" }],
+      { fetchImpl, env: {}, progressIntervalMs: 0 },
+    );
+
+    expect(api.sendVideo).not.toHaveBeenCalled();
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+    expect(api.editMessageText.mock.calls.at(-1)?.[2]).toContain(
+      "couldn't find that Facebook video",
+    );
+  });
+
+  it("replies with the error when the status message couldn't be sent", async () => {
+    const api = fakeApi();
+    api.sendMessage.mockRejectedValueOnce(new Error("flood")).mockResolvedValue({ message_id: 1 });
     const fetchImpl = vi.fn().mockResolvedValue(new Response("<html>Log in</html>"));
     vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -317,7 +389,6 @@ describe("sendVideosForLinks", () => {
       { fetchImpl, env: {} },
     );
 
-    expect(api.sendVideo).not.toHaveBeenCalled();
-    expect(api.sendMessage.mock.calls[0][1]).toContain("couldn't grab that Facebook video");
+    expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("couldn't find that Facebook video");
   });
 });
