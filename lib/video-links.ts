@@ -2,6 +2,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { InputFile, type Api } from "grammy";
 import { getDb } from "./db";
 import { videoLinkGroups } from "./db/schema";
+import { readMp4VideoInfo } from "./mp4-info";
 
 /**
  * Video links: in groups the owner turned this on for, when someone posts a
@@ -418,6 +419,8 @@ export async function downloadMedia(
     headers?: Record<string, string>;
     maxBytes?: number;
     fetchImpl?: FetchLike;
+    /** Called as bytes arrive; `total` is null when the size isn't known. */
+    onProgress?: (received: number, total: number | null) => void;
   } = {},
 ): Promise<Uint8Array> {
   const maxBytes = options.maxBytes ?? TELEGRAM_UPLOAD_LIMIT_BYTES;
@@ -427,7 +430,7 @@ export async function downloadMedia(
   });
   if (!res.ok || !res.body) throw new VideoLinkError(`download answered ${res.status}`);
 
-  const declared = Number(res.headers.get("content-length"));
+  const declared = Number(res.headers.get("content-length")) || 0;
   if (declared > maxBytes) {
     await res.body.cancel().catch(() => {});
     throw new MediaTooLargeError();
@@ -445,6 +448,7 @@ export async function downloadMedia(
       throw new MediaTooLargeError();
     }
     chunks.push(value);
+    options.onProgress?.(total, declared > 0 ? declared : null);
   }
   if (total === 0) throw new VideoLinkError("download was empty");
 
@@ -474,12 +478,123 @@ export function buildVideoCaption(
 export interface SendVideoLinksDeps {
   fetchImpl?: FetchLike;
   env?: Record<string, string | undefined>;
+  /** Minimum gap between progress edits; Telegram rate-limits edits in groups. */
+  progressIntervalMs?: number;
+  now?: () => number;
+}
+
+/** Gap between progress edits of the status message. */
+export const PROGRESS_EDIT_INTERVAL_MS = 2500;
+
+const PROGRESS_BAR_SLOTS = 10;
+
+function formatMb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1);
+}
+
+/** "⬇️ Downloading the TikTok video… 45%" with a bar, or MB when the size is unknown. */
+export function formatDownloadProgress(
+  platform: VideoPlatform,
+  received: number,
+  total: number | null,
+): string {
+  const label = `⬇️ Downloading the ${PLATFORM_LABEL[platform]} video…`;
+  if (!total) return `${label} ${formatMb(received)} MB`;
+  const percent = Math.min(100, Math.floor((received / total) * 100));
+  const filled = Math.round((percent / 100) * PROGRESS_BAR_SLOTS);
+  const bar = "▓".repeat(filled) + "░".repeat(PROGRESS_BAR_SLOTS - filled);
+  return `${label} ${percent}%\n${bar} ${formatMb(received)} / ${formatMb(total)} MB`;
+}
+
+type FailedStage = "resolve" | "download" | "upload";
+
+export function formatVideoLinkError(
+  platform: VideoPlatform,
+  stage: FailedStage,
+  error: unknown,
+): string {
+  const name = PLATFORM_LABEL[platform];
+  if (error instanceof MediaTooLargeError) {
+    return `❌ That ${name} video is over 50 MB, too big for me to send.`;
+  }
+  switch (stage) {
+    case "resolve":
+      return `❌ I couldn't find that ${name} video. It may be private or deleted, or ${name} blocked me.`;
+    case "download":
+      return `❌ The ${name} download failed. Try sending the link again later.`;
+    case "upload":
+      return `❌ Telegram didn't accept the ${name} video.`;
+  }
+}
+
+/**
+ * The "working on it" message for one link. Edits are throttled and queued so
+ * progress never floods the group or slows the download.
+ */
+class StatusMessage {
+  private messageId: number | null = null;
+  private lastText = "";
+  private lastEditAt = 0;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly api: Api,
+    private readonly chatId: number,
+    private readonly replyParameters: { message_id: number; allow_sending_without_reply: boolean },
+    private readonly intervalMs: number,
+    private readonly now: () => number,
+  ) {}
+
+  async start(text: string): Promise<void> {
+    try {
+      const sent = await this.api.sendMessage(this.chatId, text, {
+        reply_parameters: this.replyParameters,
+      });
+      this.messageId = sent.message_id;
+      this.lastText = text;
+      this.lastEditAt = this.now();
+    } catch (error) {
+      console.error("Video link: couldn't send the status message:", error);
+    }
+  }
+
+  /** Edits the message unless it changed too recently (`force` skips that). */
+  update(text: string, force = false): void {
+    const messageId = this.messageId;
+    if (messageId === null || text === this.lastText) return;
+    if (!force && this.now() - this.lastEditAt < this.intervalMs) return;
+    this.lastText = text;
+    this.lastEditAt = this.now();
+    this.queue = this.queue.then(() =>
+      this.api.editMessageText(this.chatId, messageId, text).catch(() => {}),
+    );
+  }
+
+  /** Shows the error in the status message, or as a new reply if there is none. */
+  async fail(text: string): Promise<void> {
+    if (this.messageId === null) {
+      await this.api
+        .sendMessage(this.chatId, text, { reply_parameters: this.replyParameters })
+        .catch(() => {});
+      return;
+    }
+    this.update(text, true);
+    await this.queue;
+  }
+
+  /** The video is the result, so the status message goes away. */
+  async remove(): Promise<void> {
+    await this.queue;
+    if (this.messageId === null) return;
+    await this.api.deleteMessage(this.chatId, this.messageId).catch(() => {});
+  }
 }
 
 /**
  * Resolves, downloads and posts each link's video (or TikTok photo
- * slideshow) as a reply to the message that had it. A link that fails gets a
- * short note instead, so people know to open it themselves.
+ * slideshow) as a reply to the message that had it. A status reply says the
+ * link was received, shows download progress, and is removed once the video
+ * is posted; when something fails it says what went wrong instead.
  */
 export async function sendVideosForLinks(
   api: Api,
@@ -495,49 +610,69 @@ export async function sendVideosForLinks(
   };
 
   for (const link of links) {
+    const name = PLATFORM_LABEL[link.platform];
+    const status = new StatusMessage(
+      api,
+      chatId,
+      reply_parameters,
+      deps.progressIntervalMs ?? PROGRESS_EDIT_INTERVAL_MS,
+      deps.now ?? Date.now,
+    );
+    let stage: FailedStage = "resolve";
+
     try {
-      await api.sendChatAction(chatId, "upload_video").catch(() => {});
+      await status.start(`📥 Got the ${name} link! Finding the video…`);
       const media = await resolveVideoLink(link, fetchImpl, deps.env ?? process.env);
       const caption = buildVideoCaption(link.platform, media);
 
+      stage = "download";
       if (media.kind === "video") {
-        const bytes = await downloadMedia(media.url, { headers: media.headers, fetchImpl });
+        status.update(formatDownloadProgress(link.platform, 0, null), true);
+        const bytes = await downloadMedia(media.url, {
+          headers: media.headers,
+          fetchImpl,
+          onProgress: (received, total) =>
+            status.update(formatDownloadProgress(link.platform, received, total)),
+        });
+        const info = readMp4VideoInfo(bytes);
+
+        stage = "upload";
+        status.update(`⬆️ Sending the ${name} video to the group…`, true);
+        await api.sendChatAction(chatId, "upload_video").catch(() => {});
         await api.sendVideo(chatId, new InputFile(bytes, `${link.platform}.mp4`), {
           caption,
           supports_streaming: true,
-          duration: media.duration,
-          width: media.width,
-          height: media.height,
+          duration: media.duration ?? info?.duration,
+          width: info?.width ?? media.width,
+          height: info?.height ?? media.height,
           reply_parameters,
         });
-        continue;
-      }
+      } else {
+        const photos: Uint8Array[] = [];
+        for (const url of media.urls) {
+          status.update(
+            `⬇️ Downloading the ${name} photos… ${photos.length + 1}/${media.urls.length}`,
+          );
+          photos.push(await downloadMedia(url, { fetchImpl }));
+        }
 
-      const photos = await Promise.all(
-        media.urls.map((url) => downloadMedia(url, { fetchImpl })),
-      );
-      await api.sendMediaGroup(
-        chatId,
-        photos.map((bytes, i) => ({
-          type: "photo" as const,
-          media: new InputFile(bytes, `${link.platform}-${i + 1}.jpg`),
-          caption: i === 0 ? caption : undefined,
-        })),
-        { reply_parameters },
-      );
-    } catch (error) {
-      console.error(`Video link failed for ${link.url}:`, error);
-      const why =
-        error instanceof MediaTooLargeError
-          ? "it's over 50 MB, too big for me to send"
-          : "it may be private, or the site blocked me";
-      await api
-        .sendMessage(
+        stage = "upload";
+        status.update(`⬆️ Sending the ${name} photos to the group…`, true);
+        await api.sendChatAction(chatId, "upload_photo").catch(() => {});
+        await api.sendMediaGroup(
           chatId,
-          `🦕 I couldn't grab that ${PLATFORM_LABEL[link.platform]} video: ${why}.`,
+          photos.map((bytes, i) => ({
+            type: "photo" as const,
+            media: new InputFile(bytes, `${link.platform}-${i + 1}.jpg`),
+            caption: i === 0 ? caption : undefined,
+          })),
           { reply_parameters },
-        )
-        .catch(() => {});
+        );
+      }
+      await status.remove();
+    } catch (error) {
+      console.error(`Video link failed at ${stage} for ${link.url}:`, error);
+      await status.fail(formatVideoLinkError(link.platform, stage, error));
     }
   }
 }
