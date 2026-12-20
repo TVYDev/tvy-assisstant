@@ -89,10 +89,14 @@ export function DockNav() {
           icon: <IconPeople />,
           match: (path) => path.startsWith("/people"),
         },
-        { href: "/fitness", label: "Fit", icon: <IconFit /> },
         { href: "/tasks", label: "Tasks", icon: <IconTasks /> },
-        { href: "/more", label: "More", icon: <IconMore /> },
-        { href: "/about", label: "About", icon: <IconAbout /> },
+        { href: "/fitness", label: "Fitness", icon: <IconFit /> },
+        {
+          href: "/more",
+          label: "More",
+          icon: <IconMore />,
+          match: (path) => path === "/more" || path === "/about",
+        },
       ]
     : [
         { href: "/", label: "Home", icon: <IconHome /> },
@@ -101,7 +105,7 @@ export function DockNav() {
       ];
 
   return (
-    <nav className="dock dock-md border-t border-base-300 bg-base-100">
+    <nav className="dock dock-md z-40 border-t border-base-300 bg-base-100/90 backdrop-blur">
       {items.map((item) => {
         const active = item.match
           ? item.match(pathname)
@@ -110,7 +114,7 @@ export function DockNav() {
           <Link
             key={item.href}
             href={item.href}
-            className={active ? "dock-active" : undefined}
+            className={active ? "dock-active text-primary" : "text-base-content/55"}
           >
             {item.icon}
             <span className="dock-label">{item.label}</span>

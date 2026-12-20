@@ -52,19 +52,31 @@ function headingFor(view: TasksView, lists: TasksPayload["lists"]): {
   return { title: list?.title ?? view.slug };
 }
 
+function readDeepLink(): "new" | "reminders" | null {
+  if (typeof window === "undefined") return null;
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("view") === "reminders") return "reminders";
+  if (params.get("new") === "1") return "new";
+  return null;
+}
+
 export default function TasksPage() {
   const { initData, haptic } = useMiniApp();
-  const [view, setView] = useState<TasksView>({ kind: "today" });
+  const [view, setView] = useState<TasksView>(() =>
+    readDeepLink() === "reminders" ? { kind: "reminders" } : { kind: "today" },
+  );
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [quickTitle, setQuickTitle] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
-  const [composerOpen, setComposerOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(() => readDeepLink() === "new");
   const [title, setTitle] = useState("");
   const [listSlug, setListSlug] = useState(INBOX_SLUG);
-  const [dueAt, setDueAt] = useState("");
-  const [remind, setRemind] = useState(true);
+  const [dueAt, setDueAt] = useState(() =>
+    readDeepLink() === "new" ? defaultTodayDueAt() : "",
+  );
+  const [remind, setRemind] = useState(() => readDeepLink() !== "new");
   const [reminderTitle, setReminderTitle] = useState("");
   const [reminderDate, setReminderDate] = useState("");
   const [reminderTime, setReminderTime] = useState("09:00");
@@ -75,6 +87,15 @@ export default function TasksPage() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [expandedId, setExpandedId] = useState<number | null>(null);
   const [deleteId, setDeleteId] = useState<number | null>(null);
+
+  // Deep links from Home quick actions: /tasks?new=1 and /tasks?view=reminders.
+  // Strip the params once read so a refresh doesn't reopen the composer.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("view") || params.has("new")) {
+      window.history.replaceState(null, "", "/tasks");
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
