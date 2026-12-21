@@ -393,34 +393,70 @@ describe("sendVideosForLinks", () => {
     };
   }
 
-  it("says it got the link, shows progress, posts the video with its real size, then removes the status", async () => {
+  interface CdnFile {
+    data: Uint8Array<ArrayBuffer>;
+    /** Size the server claims, to stand in for big files. */
+    size?: number;
+  }
+
+  /**
+   * A fake fetch: tikwm answers with `hdplay`/`play` for the given files, and
+   * each file URL serves its bytes, honouring Range requests like the real
+   * TikTok CDN. A file set to a number answers with that HTTP status.
+   */
+  function fakeCdn(files: { hd?: CdnFile | number; sd?: CdnFile | number }) {
+    return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("https://www.tikwm.com/api/")) {
+        return jsonResponse({
+          code: 0,
+          data: {
+            ...(files.hd !== undefined ? { hdplay: "https://cdn/hd.mp4" } : {}),
+            ...(files.sd !== undefined ? { play: "https://cdn/sd.mp4" } : {}),
+            author: { unique_id: "cat" },
+          },
+        });
+      }
+      const file = url === "https://cdn/hd.mp4" ? files.hd : files.sd;
+      if (file === undefined) throw new Error(`unexpected fetch ${url}`);
+      if (typeof file === "number") return new Response("nope", { status: file });
+      const size = file.size ?? file.data.length;
+      const range = (init?.headers as Record<string, string> | undefined)?.range;
+      const match = range?.match(/bytes=(\d+)-(\d+)/);
+      if (match) {
+        const part = file.data.slice(Number(match[1]), Number(match[2]) + 1);
+        return new Response(part, {
+          status: 206,
+          headers: { "content-range": `bytes ${match[1]}-${match[2]}/${size}` },
+        });
+      }
+      return new Response(file.data, { headers: { "content-length": String(size) } });
+    });
+  }
+
+  /** Full downloads (not header reads) the fake CDN served. */
+  function fullDownloads(fetchImpl: ReturnType<typeof fakeCdn>): string[] {
+    return fetchImpl.mock.calls
+      .filter(([url, init]) => String(url).startsWith("https://cdn/") && !(init?.headers as Record<string, string>)?.range)
+      .map(([url]) => String(url));
+  }
+
+  const tiktok = [{ platform: "tiktok" as const, url: "https://vt.tiktok.com/A1" }];
+  const h264 = (w: number, h: number) => ({ data: buildMp4(w, h, 15, { codec: "avc1" }) });
+  const h265 = (w: number, h: number) => ({ data: buildMp4(w, h, 15, { codec: "hvc1" }) });
+
+  it("lets Telegram fetch a small video by its link, with the real size, and removes the status", async () => {
     const api = fakeApi();
-    const video = buildMp4(1080, 1920, 15);
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({ code: 0, data: { play: "https://cdn/v.mp4", author: { unique_id: "cat" } } }),
-      )
-      .mockResolvedValueOnce(new Response(video, { headers: { "content-length": String(video.length) } }));
+    const fetchImpl = fakeCdn({ hd: h264(1080, 1920) });
 
-    await sendVideosForLinks(
-      api as never,
-      -100,
-      7,
-      [{ platform: "tiktok", url: "https://vt.tiktok.com/A1" }],
-      { fetchImpl, env: {}, progressIntervalMs: 0 },
-    );
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {}, progressIntervalMs: 0 });
 
-    expect(api.sendMessage).toHaveBeenCalledTimes(1);
     expect(api.sendMessage.mock.calls[0][1]).toBe("📥 Got the TikTok link! Finding the video…");
     expect(api.sendMessage.mock.calls[0][2]).toMatchObject({ reply_parameters: { message_id: 7 } });
-
-    const edits = api.editMessageText.mock.calls.map((c) => c[2]);
-    expect(edits.some((t) => t.includes("100%"))).toBe(true);
-    expect(edits.at(-1)).toBe("⬆️ Sending the TikTok video to the group…");
-
-    const [chatId, , options] = api.sendVideo.mock.calls[0];
+    expect(api.sendVideo).toHaveBeenCalledTimes(1);
+    const [chatId, video, options] = api.sendVideo.mock.calls[0];
     expect(chatId).toBe(-100);
+    expect(video).toBe("https://cdn/hd.mp4");
     expect(options).toMatchObject({
       caption: "🎬 TikTok · @cat",
       width: 1080,
@@ -428,7 +464,77 @@ describe("sendVideosForLinks", () => {
       duration: 15,
       reply_parameters: { message_id: 7, allow_sending_without_reply: true },
     });
+    expect(fullDownloads(fetchImpl)).toEqual([]);
     expect(api.deleteMessage).toHaveBeenCalledWith(-100, 99);
+  });
+
+  it("downloads and uploads, with progress, when Telegram can't fetch the link", async () => {
+    const api = fakeApi();
+    api.sendVideo
+      .mockRejectedValueOnce(new Error("Bad Request: failed to get HTTP URL content"))
+      .mockResolvedValueOnce({});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchImpl = fakeCdn({ hd: h264(720, 1280) });
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {}, progressIntervalMs: 0 });
+
+    expect(fullDownloads(fetchImpl)).toEqual(["https://cdn/hd.mp4"]);
+    const edits = api.editMessageText.mock.calls.map((c) => c[2]);
+    expect(edits.some((t) => t.includes("100%"))).toBe(true);
+    const [, video, options] = api.sendVideo.mock.calls[1];
+    expect(typeof video).not.toBe("string");
+    expect(options).toMatchObject({ width: 720, height: 1280 });
+    expect(api.deleteMessage).toHaveBeenCalledWith(-100, 99);
+  });
+
+  it("uploads a file too big for Telegram to fetch by link", async () => {
+    const api = fakeApi();
+    const fetchImpl = fakeCdn({ hd: { data: buildMp4(720, 1280, 15), size: 25 * 1024 * 1024 } });
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {}, progressIntervalMs: 0 });
+
+    expect(api.sendVideo).toHaveBeenCalledTimes(1);
+    expect(typeof api.sendVideo.mock.calls[0][1]).not.toBe("string");
+    expect(fullDownloads(fetchImpl)).toEqual(["https://cdn/hd.mp4"]);
+  });
+
+  it("uploads when the file's header isn't at its start", async () => {
+    const api = fakeApi();
+    const fetchImpl = fakeCdn({ hd: { data: new Uint8Array(64) } });
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {}, progressIntervalMs: 0 });
+
+    expect(typeof api.sendVideo.mock.calls[0][1]).not.toBe("string");
+  });
+
+  it("sends the H.264 file when TikTok's HD file is H.265, reading only their headers", async () => {
+    const api = fakeApi();
+    const fetchImpl = fakeCdn({ hd: h265(720, 1280), sd: h264(576, 1024) });
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(api.sendVideo.mock.calls[0][1]).toBe("https://cdn/sd.mp4");
+    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 576, height: 1024 });
+    expect(fullDownloads(fetchImpl)).toEqual([]);
+  });
+
+  it("keeps the HD file when it's already H.264", async () => {
+    const api = fakeApi();
+    const fetchImpl = fakeCdn({ hd: h264(720, 1280), sd: h264(576, 1024) });
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(api.sendVideo.mock.calls[0][1]).toBe("https://cdn/hd.mp4");
+  });
+
+  it("keeps the H.265 file when the H.264 one can't be read", async () => {
+    const api = fakeApi();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchImpl = fakeCdn({ hd: h265(720, 1280), sd: 500 });
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(api.sendVideo.mock.calls[0][1]).toBe("https://cdn/hd.mp4");
   });
 
   it("turns the status message into the error when a video can't be found", async () => {
@@ -468,17 +574,7 @@ describe("sendVideosForLinks", () => {
     expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("couldn't find that Facebook video");
   });
 
-  function tiktokFetch() {
-    const video = buildMp4(720, 1280, 5);
-    return vi
-      .fn()
-      .mockResolvedValueOnce(jsonResponse({ code: 0, data: { play: "https://cdn/v.mp4" } }))
-      .mockResolvedValueOnce(new Response(video));
-  }
-
-  const tiktok = [{ platform: "tiktok" as const, url: "https://vt.tiktok.com/A1" }];
-
-  it("stops an upload that runs past the time limit and says so", async () => {
+  it("stops a send that runs past the time limit and says how long each step took", async () => {
     const api = fakeApi();
     api.sendVideo.mockImplementation(
       (_chat: number, _file: unknown, _opts: unknown, signal: AbortSignal) =>
@@ -489,15 +585,16 @@ describe("sendVideosForLinks", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     await sendVideosForLinks(api as never, -100, 7, tiktok, {
-      fetchImpl: tiktokFetch(),
+      fetchImpl: fakeCdn({ hd: h264(720, 1280) }),
       env: {},
       progressIntervalMs: 0,
       timeBudgetMs: 50,
       minTimePerLinkMs: 0,
     });
 
-    expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe(
-      "⏱ That TikTok video took too long to send, so I stopped. Try sending the link again.",
+    const last = api.editMessageText.mock.calls.at(-1)?.[2] as string;
+    expect(last).toMatch(
+      /^⏱ That TikTok video took too long to send, so I stopped \(find [\d.]+s · check [\d.]+s · send \(stopped\) [\d.]+s\)\. Try sending the link again\.$/,
     );
     expect(api.deleteMessage).not.toHaveBeenCalled();
   });
@@ -526,9 +623,10 @@ describe("sendVideosForLinks", () => {
         : Promise.resolve({}),
     );
     vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await sendVideosForLinks(api as never, -100, 7, tiktok, {
-      fetchImpl: tiktokFetch(),
+      fetchImpl: fakeCdn({ hd: h264(720, 1280) }),
       env: {},
       progressIntervalMs: 0,
     });
@@ -545,9 +643,10 @@ describe("sendVideosForLinks", () => {
       text.startsWith("❌") ? Promise.reject(new Error("message to edit not found")) : Promise.resolve({}),
     );
     vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
 
     await sendVideosForLinks(api as never, -100, 7, tiktok, {
-      fetchImpl: tiktokFetch(),
+      fetchImpl: fakeCdn({ hd: h264(720, 1280) }),
       env: {},
       progressIntervalMs: 0,
     });
@@ -564,62 +663,13 @@ describe("sendVideosForLinks", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
 
     await sendVideosForLinks(api as never, -100, 7, tiktok, {
-      fetchImpl: tiktokFetch(),
+      fetchImpl: fakeCdn({ hd: h264(720, 1280) }),
       env: {},
       progressIntervalMs: 0,
     });
 
     expect(api.sendVideo).toHaveBeenCalledTimes(1);
     expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe("✅ Sent!");
-  });
-
-  function hdAndSdFetch(hd: Uint8Array<ArrayBuffer>, sd: Uint8Array<ArrayBuffer>) {
-    return vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({ code: 0, data: { hdplay: "https://cdn/hd.mp4", play: "https://cdn/sd.mp4" } }),
-      )
-      .mockResolvedValueOnce(new Response(hd))
-      .mockResolvedValueOnce(new Response(sd));
-  }
-
-  it("sends the H.264 file when TikTok's HD file is H.265", async () => {
-    const api = fakeApi();
-    const fetchImpl = hdAndSdFetch(
-      buildMp4(720, 1280, 133, { codec: "hvc1" }),
-      buildMp4(576, 1024, 133, { codec: "avc1" }),
-    );
-
-    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
-
-    expect(fetchImpl.mock.calls.map((c) => c[0])).toContain("https://cdn/sd.mp4");
-    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 576, height: 1024 });
-  });
-
-  it("keeps the HD file when it's already H.264", async () => {
-    const api = fakeApi();
-    const fetchImpl = hdAndSdFetch(buildMp4(720, 1280, 5), buildMp4(576, 1024, 5));
-
-    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
-
-    expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 720, height: 1280 });
-  });
-
-  it("sends the H.265 file when the H.264 download fails", async () => {
-    const api = fakeApi();
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({ code: 0, data: { hdplay: "https://cdn/hd.mp4", play: "https://cdn/sd.mp4" } }),
-      )
-      .mockResolvedValueOnce(new Response(buildMp4(720, 1280, 5, { codec: "hvc1" })))
-      .mockResolvedValueOnce(new Response("nope", { status: 500 }));
-
-    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
-
-    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 720, height: 1280 });
   });
 });
 
