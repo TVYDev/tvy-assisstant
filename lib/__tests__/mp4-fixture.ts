@@ -61,18 +61,34 @@ function hdlr(handler: string): Uint8Array {
   );
 }
 
-function trak(handler: string, width: number, height: number, rotate = false): Uint8Array {
-  return box("trak", tkhd(width, height, rotate), box("mdia", hdlr(handler)));
+function stbl(codec: string): Uint8Array {
+  // stsd: version/flags(4) entry_count(4), then one sample entry box.
+  const stsd = box(
+    "stsd",
+    bytes(8, (v) => v.setUint32(4, 1)),
+    box(codec, bytes(8)),
+  );
+  return box("minf", box("stbl", stsd));
+}
+
+function trak(
+  handler: string,
+  width: number,
+  height: number,
+  codec: string,
+  rotate = false,
+): Uint8Array {
+  return box("trak", tkhd(width, height, rotate), box("mdia", hdlr(handler), stbl(codec)));
 }
 
 export function buildMp4(
   width: number,
   height: number,
   durationSeconds: number,
-  options: { rotate?: boolean; audioFirst?: boolean } = {},
+  options: { rotate?: boolean; audioFirst?: boolean; codec?: string } = {},
 ): Uint8Array<ArrayBuffer> {
-  const video = trak("vide", width, height, options.rotate);
-  const audio = trak("soun", 0, 0);
+  const video = trak("vide", width, height, options.codec ?? "avc1", options.rotate);
+  const audio = trak("soun", 0, 0, "mp4a");
   const tracks = options.audioFirst ? [audio, video] : [video, audio];
   return new Uint8Array([
     ...box("ftyp", bytes(8)),

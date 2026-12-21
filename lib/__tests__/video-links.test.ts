@@ -147,6 +147,7 @@ describe("resolveTikTok", () => {
     expect(media).toEqual({
       kind: "video",
       url: "https://www.tikwm.com/video/media/hdplay/1.mp4",
+      fallbackUrl: "https://cdn.example/sd.mp4",
       title: "funny cat",
       author: "@catlover",
       duration: 12,
@@ -496,6 +497,55 @@ describe("sendVideosForLinks", () => {
 
     expect(api.sendVideo).toHaveBeenCalledTimes(1);
     expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe("✅ Sent!");
+  });
+
+  function hdAndSdFetch(hd: Uint8Array<ArrayBuffer>, sd: Uint8Array<ArrayBuffer>) {
+    return vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 0, data: { hdplay: "https://cdn/hd.mp4", play: "https://cdn/sd.mp4" } }),
+      )
+      .mockResolvedValueOnce(new Response(hd))
+      .mockResolvedValueOnce(new Response(sd));
+  }
+
+  it("sends the H.264 file when TikTok's HD file is H.265", async () => {
+    const api = fakeApi();
+    const fetchImpl = hdAndSdFetch(
+      buildMp4(720, 1280, 133, { codec: "hvc1" }),
+      buildMp4(576, 1024, 133, { codec: "avc1" }),
+    );
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toContain("https://cdn/sd.mp4");
+    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 576, height: 1024 });
+  });
+
+  it("keeps the HD file when it's already H.264", async () => {
+    const api = fakeApi();
+    const fetchImpl = hdAndSdFetch(buildMp4(720, 1280, 5), buildMp4(576, 1024, 5));
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 720, height: 1280 });
+  });
+
+  it("sends the H.265 file when the H.264 download fails", async () => {
+    const api = fakeApi();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 0, data: { hdplay: "https://cdn/hd.mp4", play: "https://cdn/sd.mp4" } }),
+      )
+      .mockResolvedValueOnce(new Response(buildMp4(720, 1280, 5, { codec: "hvc1" })))
+      .mockResolvedValueOnce(new Response("nope", { status: 500 }));
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 720, height: 1280 });
   });
 });
 

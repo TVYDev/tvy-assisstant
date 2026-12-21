@@ -2,7 +2,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { GrammyError, InputFile, type Api } from "grammy";
 import { getDb } from "./db";
 import { videoLinkGroups } from "./db/schema";
-import { readMp4VideoInfo } from "./mp4-info";
+import { isHevc, readMp4VideoInfo } from "./mp4-info";
 
 /**
  * Video links: in groups the owner turned this on for, when someone posts a
@@ -186,6 +186,11 @@ export function formatVideoLinkGroups(groups: VideoLinkGroup[]): string {
 export interface ResolvedVideo {
   kind: "video";
   url: string;
+  /**
+   * Another file of the same video in H.264, used when `url` turns out to be
+   * H.265, which many Telegram apps can't play (TikTok's HD often is).
+   */
+  fallbackUrl?: string;
   /** Headers the file host wants (some CDNs check the referer). */
   headers?: Record<string, string>;
   title?: string;
@@ -267,9 +272,11 @@ export async function resolveTikTok(
   const hdFits = !data.hd_size || data.hd_size <= TELEGRAM_UPLOAD_LIMIT_BYTES;
   const play = (hdFits && data.hdplay) || data.play || data.hdplay;
   if (!play) throw new VideoLinkError("tikwm returned no video");
+  const other = play === data.hdplay ? data.play : undefined;
   return {
     kind: "video",
     url: absoluteTikwmUrl(play),
+    ...(other && other !== play ? { fallbackUrl: absoluteTikwmUrl(other) } : {}),
     title,
     author,
     duration: data.duration || undefined,
@@ -719,13 +726,30 @@ export async function sendVideosForLinks(
       stage = "download";
       if (media.kind === "video") {
         status.update(formatDownloadProgress(link.platform, 0, null), true);
-        const bytes = await downloadMedia(media.url, {
-          headers: media.headers,
-          fetchImpl,
-          onProgress: (received, total) =>
-            status.update(formatDownloadProgress(link.platform, received, total)),
-        });
-        const info = readMp4VideoInfo(bytes);
+        const download = (url: string) =>
+          downloadMedia(url, {
+            headers: media.headers,
+            fetchImpl,
+            onProgress: (received, total) =>
+              status.update(formatDownloadProgress(link.platform, received, total)),
+          });
+        let bytes = await download(media.url);
+        let info = readMp4VideoInfo(bytes);
+
+        // H.265 doesn't play in many Telegram apps: use the H.264 file if there is one.
+        if (isHevc(info) && media.fallbackUrl) {
+          try {
+            const h264 = await download(media.fallbackUrl);
+            const h264Info = readMp4VideoInfo(h264);
+            if (!isHevc(h264Info)) {
+              bytes = h264;
+              info = h264Info;
+            }
+          } catch (error) {
+            if (signal.aborted) throw error;
+            console.warn("Video link: H.264 fallback failed, sending H.265:", error);
+          }
+        }
 
         stage = "upload";
         status.update(`⬆️ Sending the ${name} video to the group…`, true);
