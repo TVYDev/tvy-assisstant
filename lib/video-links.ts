@@ -3,6 +3,7 @@ import { GrammyError, InputFile, type Api } from "grammy";
 import { getDb } from "./db";
 import { videoLinkGroups } from "./db/schema";
 import { isHevc, readMp4VideoInfo } from "./mp4-info";
+import { getConfigOptional, setConfig } from "./youtube-subscription";
 
 /**
  * Video links: in groups the owner turned this on for, when someone posts a
@@ -165,6 +166,53 @@ export async function listVideoLinkGroups(): Promise<VideoLinkGroup[]> {
     .select({ chatId: videoLinkGroups.chatId, title: videoLinkGroups.title })
     .from(videoLinkGroups)
     .orderBy(asc(videoLinkGroups.title));
+}
+
+// ── Private chats ─────────────────────────────────────────────────────────
+// Anyone who messages Dino privately gets videos for their links, unless the
+// owner turns that off. The owner's own private chat always works.
+
+export const VIDEO_LINKS_DM_CONFIG_KEY = "video_links_dm_enabled";
+
+/** Missing config means on. */
+export function parseVideoLinksDmEnabled(raw: string | null): boolean {
+  if (raw === null) return true;
+  return raw.trim().toLowerCase() !== "false";
+}
+
+export async function isVideoLinksDmEnabled(): Promise<boolean> {
+  return parseVideoLinksDmEnabled(await getConfigOptional(VIDEO_LINKS_DM_CONFIG_KEY));
+}
+
+export async function setVideoLinksDmEnabled(enabled: boolean): Promise<void> {
+  await setConfig(VIDEO_LINKS_DM_CONFIG_KEY, enabled ? "true" : "false");
+}
+
+export function formatVideoLinksDmStatus(enabled: boolean): string {
+  return enabled
+    ? "💬 Private chats: ON. Anyone who sends me a TikTok or Facebook link in a private chat gets the video."
+    : "💬 Private chats: OFF. Only you get videos in a private chat with me.";
+}
+
+/**
+ * Whether Dino posts videos for links in this chat: groups the owner turned
+ * on, the owner's private chat, and other private chats unless turned off.
+ */
+export async function videoLinksAllowed(params: {
+  chatType: string;
+  chatId: number;
+  fromId: number | undefined;
+  ownerId: number;
+}): Promise<boolean> {
+  const { chatType, chatId, fromId, ownerId } = params;
+  if (chatType === "group" || chatType === "supergroup") {
+    return isVideoLinksEnabled(chatId);
+  }
+  if (chatType === "private") {
+    if (ownerId > 0 && fromId === ownerId) return true;
+    return isVideoLinksDmEnabled();
+  }
+  return false;
 }
 
 export function formatVideoLinksStatus(enabled: boolean): string {

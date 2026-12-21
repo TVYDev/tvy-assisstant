@@ -31,11 +31,15 @@ import {
 import {
   findVideoLinksInMessage,
   formatVideoLinkGroups,
+  formatVideoLinksDmStatus,
   formatVideoLinksStatus,
+  isVideoLinksDmEnabled,
   isVideoLinksEnabled,
   listVideoLinkGroups,
   sendVideosForLinks,
+  setVideoLinksDmEnabled,
   setVideoLinksEnabled,
+  videoLinksAllowed,
 } from "./video-links";
 import {
   NEXT_STEP,
@@ -649,16 +653,22 @@ function runAfterResponse(task: () => Promise<void>): void {
   }
 }
 
-// Video links: in groups the owner turned on with /videolinks, reply to
-// TikTok and Facebook reel links with the video itself.
+// Video links: reply to TikTok and Facebook reel links with the video itself,
+// in groups the owner turned on with /videolinks and in private chats.
 bot.on("message", async (ctx, next) => {
   const chat = ctx.chat;
   const message = ctx.message;
-  if (isGroupChatType(chat.type) && !message.from?.is_bot) {
+  if (!message.from?.is_bot) {
     const links = findVideoLinksInMessage(message);
     if (links.length > 0) {
       try {
-        if (await isVideoLinksEnabled(chat.id)) {
+        const allowed = await videoLinksAllowed({
+          chatType: chat.type,
+          chatId: chat.id,
+          fromId: message.from?.id,
+          ownerId: OWNER_ID,
+        });
+        if (allowed) {
           const api = ctx.api;
           runAfterResponse(() =>
             sendVideosForLinks(api, chat.id, message.message_id, links),
@@ -2621,8 +2631,9 @@ bot.command("setgroupcode", async (ctx) => {
 const VIDEO_LINKS_USAGE =
   "Usage:\n" +
   "In a group: /videolinks — status, /videolinks on, /videolinks off\n" +
-  "In DM: /videolinks — list groups where it's on\n" +
-  "  /videolinks <group_code> on|off";
+  "In DM: /videolinks — list groups where it's on, and the private-chat setting\n" +
+  "  /videolinks <group_code> on|off\n" +
+  "  /videolinks dm on|off — videos for everyone who messages me privately (you always get them)";
 
 function parseOnOff(value: string | undefined): boolean | null {
   const v = value?.toLowerCase();
@@ -2653,9 +2664,24 @@ bot.command("videolinks", async (ctx) => {
     return ctx.reply(text);
   }
 
-  // In DM: list, or /videolinks <group_code> on|off
+  // In DM: list, /videolinks dm on|off, or /videolinks <group_code> on|off
   if (args.length === 0) {
-    return ctx.reply(formatVideoLinkGroups(await listVideoLinkGroups()));
+    const [groups, dmEnabled] = await Promise.all([
+      listVideoLinkGroups(),
+      isVideoLinksDmEnabled(),
+    ]);
+    return ctx.reply(
+      `${formatVideoLinkGroups(groups)}\n\n${formatVideoLinksDmStatus(dmEnabled)}`,
+    );
+  }
+  if (args[0].toLowerCase() === "dm") {
+    if (args.length === 1) {
+      return ctx.reply(formatVideoLinksDmStatus(await isVideoLinksDmEnabled()));
+    }
+    const dmEnabled = parseOnOff(args[1]);
+    if (args.length !== 2 || dmEnabled === null) return ctx.reply(VIDEO_LINKS_USAGE);
+    await setVideoLinksDmEnabled(dmEnabled);
+    return ctx.reply(formatVideoLinksDmStatus(dmEnabled));
   }
   const enabled = parseOnOff(args[1]);
   if (args.length !== 2 || enabled === null) return ctx.reply(VIDEO_LINKS_USAGE);

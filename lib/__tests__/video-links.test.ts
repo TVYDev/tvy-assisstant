@@ -1,8 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { GrammyError } from "grammy";
 
-const { mockGetDb } = vi.hoisted(() => ({ mockGetDb: vi.fn() }));
+const { mockGetDb, mockGetConfigOptional, mockSetConfig } = vi.hoisted(() => ({
+  mockGetDb: vi.fn(),
+  mockGetConfigOptional: vi.fn(),
+  mockSetConfig: vi.fn(),
+}));
 vi.mock("../db", () => ({ getDb: mockGetDb }));
+vi.mock("../youtube-subscription", () => ({
+  getConfigOptional: mockGetConfigOptional,
+  setConfig: mockSetConfig,
+}));
 
 import {
   MediaTooLargeError,
@@ -18,6 +26,10 @@ import {
   resolveTikTok,
   resolveVideoLink,
   sendVideosForLinks,
+  VIDEO_LINKS_DM_CONFIG_KEY,
+  parseVideoLinksDmEnabled,
+  setVideoLinksDmEnabled,
+  videoLinksAllowed,
 } from "../video-links";
 import { buildMp4 } from "./mp4-fixture";
 
@@ -34,6 +46,68 @@ function bytesResponse(size: number, headers: Record<string, string> = {}): Resp
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe("videoLinksAllowed", () => {
+  const OWNER = 42;
+
+  /** getDb() whose select(...).limit() resolves to `rows`. */
+  function dbWithRows(rows: unknown[]) {
+    const chain = {
+      select: () => chain,
+      from: () => chain,
+      where: () => chain,
+      limit: () => Promise.resolve(rows),
+    };
+    mockGetDb.mockReturnValue(chain);
+  }
+
+  it("always allows the owner's private chat, even when private chats are off", async () => {
+    mockGetConfigOptional.mockResolvedValue("false");
+    await expect(
+      videoLinksAllowed({ chatType: "private", chatId: OWNER, fromId: OWNER, ownerId: OWNER }),
+    ).resolves.toBe(true);
+    expect(mockGetConfigOptional).not.toHaveBeenCalled();
+  });
+
+  it("allows other people's private chats by default", async () => {
+    mockGetConfigOptional.mockResolvedValue(null);
+    await expect(
+      videoLinksAllowed({ chatType: "private", chatId: 7, fromId: 7, ownerId: OWNER }),
+    ).resolves.toBe(true);
+    expect(mockGetConfigOptional).toHaveBeenCalledWith(VIDEO_LINKS_DM_CONFIG_KEY);
+  });
+
+  it("refuses other people's private chats when turned off", async () => {
+    mockGetConfigOptional.mockResolvedValue("false");
+    await expect(
+      videoLinksAllowed({ chatType: "private", chatId: 7, fromId: 7, ownerId: OWNER }),
+    ).resolves.toBe(false);
+  });
+
+  it("allows a group only when it was turned on", async () => {
+    dbWithRows([{ chatId: -100 }]);
+    await expect(
+      videoLinksAllowed({ chatType: "supergroup", chatId: -100, fromId: 7, ownerId: OWNER }),
+    ).resolves.toBe(true);
+    dbWithRows([]);
+    await expect(
+      videoLinksAllowed({ chatType: "group", chatId: -100, fromId: OWNER, ownerId: OWNER }),
+    ).resolves.toBe(false);
+  });
+
+  it("ignores channels", async () => {
+    await expect(
+      videoLinksAllowed({ chatType: "channel", chatId: -100, fromId: undefined, ownerId: OWNER }),
+    ).resolves.toBe(false);
+  });
+
+  it("stores the private-chat switch", async () => {
+    await setVideoLinksDmEnabled(false);
+    expect(mockSetConfig).toHaveBeenCalledWith(VIDEO_LINKS_DM_CONFIG_KEY, "false");
+    expect(parseVideoLinksDmEnabled(" FALSE ")).toBe(false);
+    expect(parseVideoLinksDmEnabled("true")).toBe(true);
+  });
 });
 
 describe("classifyVideoUrl", () => {
