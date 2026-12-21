@@ -2,7 +2,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { GrammyError, InputFile, type Api } from "grammy";
 import { getDb } from "./db";
 import { videoLinkGroups } from "./db/schema";
-import { isHevc, readMp4VideoInfo } from "./mp4-info";
+import { isHevc, readMp4VideoInfo, type Mp4VideoInfo } from "./mp4-info";
 import { getConfigOptional, setConfig } from "./youtube-subscription";
 
 /**
@@ -516,6 +516,100 @@ export async function downloadMedia(
   return bytes;
 }
 
+/** Telegram fetches a video sent as a URL itself, up to this size. */
+export const TELEGRAM_URL_SEND_LIMIT_BYTES = 20 * 1024 * 1024;
+
+/** Enough of the file's start to hold the MP4 header (moov) of most videos. */
+const PROBE_BYTES = 512 * 1024;
+
+export interface ProbedVideo {
+  url: string;
+  /** Size, codec and length from the header; null when it isn't at the start. */
+  info: Mp4VideoInfo | null;
+  /** The whole file's size, when the server says. */
+  size: number | null;
+}
+
+/**
+ * Reads only the start of a video file (a Range request) to learn its size,
+ * shape and codec without downloading all of it.
+ */
+export async function probeVideo(
+  url: string,
+  options: { headers?: Record<string, string>; fetchImpl?: FetchLike } = {},
+): Promise<ProbedVideo> {
+  const res = await (options.fetchImpl ?? fetch)(url, {
+    headers: { ...(options.headers ?? BROWSER_HEADERS), range: `bytes=0-${PROBE_BYTES - 1}` },
+    redirect: "follow",
+  });
+  if (!res.ok || !res.body) throw new VideoLinkError(`probe answered ${res.status}`);
+
+  // 206: "bytes 0-524287/15303069". 200 (no Range support): Content-Length.
+  const contentRange = res.headers.get("content-range");
+  const total = contentRange
+    ? Number(contentRange.split("/")[1])
+    : Number(res.headers.get("content-length"));
+
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  while (received < PROBE_BYTES) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.byteLength;
+  }
+  await reader.cancel().catch(() => {});
+
+  const head = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    head.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return {
+    url,
+    info: readMp4VideoInfo(head),
+    size: Number.isFinite(total) && total > 0 ? total : null,
+  };
+}
+
+/**
+ * The file to send: the resolved one, or its H.264 fallback when the
+ * resolved one is H.265 (many Telegram apps can't play that). Only file
+ * headers are read, so this costs two small requests at most.
+ */
+export async function pickVideoFile(
+  media: ResolvedVideo,
+  fetchImpl: FetchLike,
+): Promise<ProbedVideo> {
+  let main: ProbedVideo;
+  try {
+    main = await probeVideo(media.url, { headers: media.headers, fetchImpl });
+  } catch (error) {
+    console.warn("Video link: couldn't read the video header:", error);
+    return { url: media.url, info: null, size: null };
+  }
+  if (!isHevc(main.info) || !media.fallbackUrl) return main;
+  try {
+    const fallback = await probeVideo(media.fallbackUrl, { headers: media.headers, fetchImpl });
+    return isHevc(fallback.info) ? main : fallback;
+  } catch (error) {
+    console.warn("Video link: couldn't read the H.264 file's header, keeping H.265:", error);
+    return main;
+  }
+}
+
+/** Telegram can fetch it itself when it's small enough and its shape is known. */
+export function canSendByUrl(file: ProbedVideo, media: ResolvedVideo): boolean {
+  return (
+    file.info !== null &&
+    file.size !== null &&
+    file.size <= TELEGRAM_URL_SEND_LIMIT_BYTES &&
+    !media.headers
+  );
+}
+
 // ── Posting the video back ─────────────────────────────────────────────────
 
 export function buildVideoCaption(
@@ -587,13 +681,15 @@ export function formatVideoLinkError(
   platform: VideoPlatform,
   stage: FailedStage,
   error: unknown,
+  timing?: string,
 ): string {
   const name = PLATFORM_LABEL[platform];
   if (error instanceof MediaTooLargeError) {
     return `❌ That ${name} video is over 50 MB, too big for me to send.`;
   }
   if (error instanceof VideoLinkTimeoutError) {
-    return `⏱ That ${name} video took too long to ${stage === "upload" ? "send" : "download"}, so I stopped. Try sending the link again.`;
+    const took = timing ? ` (${timing})` : "";
+    return `⏱ That ${name} video took too long to ${stage === "upload" ? "send" : "download"}, so I stopped${took}. Try sending the link again.`;
   }
   switch (stage) {
     case "resolve":
@@ -725,6 +821,32 @@ async function withRateLimitRetry(call: () => Promise<unknown>): Promise<boolean
   }
 }
 
+const STAGE_LABEL: Record<FailedStage, string> = {
+  resolve: "find",
+  download: "download",
+  upload: "send",
+};
+
+/** How long each step took, e.g. "find 2s · download 41s · send 7s". */
+class StageTimer {
+  private readonly parts: string[] = [];
+  private startedAt: number;
+
+  constructor(private readonly now: () => number) {
+    this.startedAt = now();
+  }
+
+  mark(label: string): void {
+    const seconds = (this.now() - this.startedAt) / 1000;
+    this.parts.push(`${label} ${seconds < 10 ? seconds.toFixed(1) : Math.round(seconds)}s`);
+    this.startedAt = this.now();
+  }
+
+  summary(): string {
+    return this.parts.join(" · ");
+  }
+}
+
 /**
  * Resolves, downloads and posts each link's video (or TikTok photo
  * slideshow) as a reply to the message that had it. A status reply says the
@@ -762,6 +884,7 @@ export async function sendVideosForLinks(
       now,
     );
     let stage: FailedStage = "resolve";
+    const timer = new StageTimer(now);
 
     try {
       if (timeLeft < (deps.minTimePerLinkMs ?? MIN_TIME_PER_LINK_MS)) {
@@ -771,46 +894,61 @@ export async function sendVideosForLinks(
       const media = await resolveVideoLink(link, fetchImpl, deps.env ?? process.env);
       const caption = buildVideoCaption(link.platform, media);
 
-      stage = "download";
+      timer.mark("find");
       if (media.kind === "video") {
-        status.update(formatDownloadProgress(link.platform, 0, null), true);
-        const download = (url: string) =>
-          downloadMedia(url, {
-            headers: media.headers,
-            fetchImpl,
-            onProgress: (received, total) =>
-              status.update(formatDownloadProgress(link.platform, received, total)),
-          });
-        let bytes = await download(media.url);
-        let info = readMp4VideoInfo(bytes);
-
-        // H.265 doesn't play in many Telegram apps: use the H.264 file if there is one.
-        if (isHevc(info) && media.fallbackUrl) {
-          try {
-            const h264 = await download(media.fallbackUrl);
-            const h264Info = readMp4VideoInfo(h264);
-            if (!isHevc(h264Info)) {
-              bytes = h264;
-              info = h264Info;
-            }
-          } catch (error) {
-            if (signal.aborted) throw error;
-            console.warn("Video link: H.264 fallback failed, sending H.265:", error);
-          }
-        }
-
-        stage = "upload";
-        status.update(`⬆️ Sending the ${name} video to the group…`, true);
-        await api.sendChatAction(chatId, "upload_video").catch(() => {});
-        await api.sendVideo(chatId, new InputFile(bytes, `${link.platform}.mp4`), {
+        const file = await pickVideoFile(media, fetchImpl);
+        timer.mark("check");
+        const videoOptions = (info: Mp4VideoInfo | null) => ({
           caption,
           supports_streaming: true,
           duration: media.duration ?? info?.duration,
           width: info?.width ?? media.width,
           height: info?.height ?? media.height,
           reply_parameters,
-        }, telegramSignal(signal));
+        });
+
+        // Fastest: Telegram downloads the file itself, so nothing goes
+        // through Vercel. If Telegram refuses, upload it the slow way.
+        let sent = false;
+        if (canSendByUrl(file, media)) {
+          stage = "upload";
+          status.update(`⬆️ Sending the ${name} video to the group…`, true);
+          await api.sendChatAction(chatId, "upload_video").catch(() => {});
+          try {
+            await api.sendVideo(chatId, file.url, videoOptions(file.info), telegramSignal(signal));
+            sent = true;
+            timer.mark("send by link");
+          } catch (error) {
+            if (signal.aborted) throw error;
+            console.warn("Video link: Telegram couldn't fetch the link, uploading:", error);
+            timer.mark("send by link (failed)");
+          }
+        }
+
+        if (!sent) {
+          stage = "download";
+          status.update(formatDownloadProgress(link.platform, 0, file.size), true);
+          const bytes = await downloadMedia(file.url, {
+            headers: media.headers,
+            fetchImpl,
+            onProgress: (received, total) =>
+              status.update(formatDownloadProgress(link.platform, received, total)),
+          });
+          timer.mark("download");
+
+          stage = "upload";
+          status.update(`⬆️ Sending the ${name} video to the group…`, true);
+          await api.sendChatAction(chatId, "upload_video").catch(() => {});
+          await api.sendVideo(
+            chatId,
+            new InputFile(bytes, `${link.platform}.mp4`),
+            videoOptions(readMp4VideoInfo(bytes) ?? file.info),
+            telegramSignal(signal),
+          );
+          timer.mark("upload");
+        }
       } else {
+        stage = "download";
         const photos: Uint8Array[] = [];
         for (const url of media.urls) {
           status.update(
@@ -832,12 +970,15 @@ export async function sendVideosForLinks(
           { reply_parameters },
           telegramSignal(signal),
         );
+        timer.mark("photos");
       }
       await status.remove();
+      console.log(`Video link sent for ${link.url}: ${timer.summary()}`);
     } catch (caught) {
       const error = signal.aborted ? new VideoLinkTimeoutError() : caught;
-      console.error(`Video link failed at ${stage} for ${link.url}:`, caught);
-      await status.fail(formatVideoLinkError(link.platform, stage, error));
+      timer.mark(`${STAGE_LABEL[stage]} (stopped)`);
+      console.error(`Video link failed at ${stage} for ${link.url} (${timer.summary()}):`, caught);
+      await status.fail(formatVideoLinkError(link.platform, stage, error, timer.summary()));
     }
   }
 }
