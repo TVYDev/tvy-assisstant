@@ -26,10 +26,10 @@ import {
 } from "./reminders";
 import { and, eq, sql } from "drizzle-orm";
 import {
-  fetchCambridgeWordOfTheDay,
   formatWordLesson,
   formatWordOfTheDayReport,
 } from "./cambridge-word";
+import { fetchWordOfTheDay } from "./word-of-the-day";
 import { getTodaysLessonWord, pickRandomLessonWord } from "./daily-word";
 import {
   lessonChatIds,
@@ -205,8 +205,9 @@ export async function runWordOfTheDayCron(
   const ownerId = process.env.OWNER_TELEGRAM_ID;
 
   let entry;
+  let note: string | null;
   try {
-    entry = await fetchCambridgeWordOfTheDay();
+    ({ entry, note } = await fetchWordOfTheDay());
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
     const reportError = dryRun
@@ -259,7 +260,7 @@ export async function runWordOfTheDayCron(
     const reportError = dryRun
       ? null
       : await sendWordOfTheDayReport(
-          formatWordOfTheDayReport({ ok: true, skipped: true, entry }),
+          formatWordOfTheDayReport({ ok: true, skipped: true, entry, note }),
         );
     if (reportError) {
       return { ok: false, dryRun, error: reportError, summary, chatId: ownerId };
@@ -298,7 +299,7 @@ export async function runWordOfTheDayCron(
     }
 
     const reportError = await sendWordOfTheDayReport(
-      formatWordOfTheDayReport({ ok: true, entry }),
+      formatWordOfTheDayReport({ ok: true, entry, note }),
     );
     if (reportError) {
       return { ok: false, dryRun, error: reportError, summary, chatId: ownerId };
