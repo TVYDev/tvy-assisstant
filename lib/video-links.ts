@@ -1,5 +1,5 @@
 import { asc, eq, sql } from "drizzle-orm";
-import { InputFile, type Api } from "grammy";
+import { GrammyError, InputFile, type Api } from "grammy";
 import { getDb } from "./db";
 import { videoLinkGroups } from "./db/schema";
 import { readMp4VideoInfo } from "./mp4-info";
@@ -481,6 +481,26 @@ export interface SendVideoLinksDeps {
   /** Minimum gap between progress edits; Telegram rate-limits edits in groups. */
   progressIntervalMs?: number;
   now?: () => number;
+  /** Time for all the links of one message; see VIDEO_LINK_TIME_BUDGET_MS. */
+  timeBudgetMs?: number;
+  /** Below this much time left, a link isn't started at all. */
+  minTimePerLinkMs?: number;
+}
+
+/**
+ * How long one message's links may take in all. The webhook route's
+ * maxDuration is 60 s and Vercel stops the function without warning after
+ * that, so Dino gives up a little earlier and still has time to say so.
+ */
+export const VIDEO_LINK_TIME_BUDGET_MS = 50_000;
+
+/** Below this much time left, a link isn't started at all. */
+export const MIN_TIME_PER_LINK_MS = 8_000;
+
+export class VideoLinkTimeoutError extends VideoLinkError {
+  constructor() {
+    super("Ran out of time");
+  }
 }
 
 /** Gap between progress edits of the status message. */
@@ -516,6 +536,9 @@ export function formatVideoLinkError(
   const name = PLATFORM_LABEL[platform];
   if (error instanceof MediaTooLargeError) {
     return `❌ That ${name} video is over 50 MB, too big for me to send.`;
+  }
+  if (error instanceof VideoLinkTimeoutError) {
+    return `⏱ That ${name} video took too long to ${stage === "upload" ? "send" : "download"}, so I stopped. Try sending the link again.`;
   }
   switch (stage) {
     case "resolve":
@@ -570,23 +593,80 @@ class StatusMessage {
     );
   }
 
-  /** Shows the error in the status message, or as a new reply if there is none. */
+  /**
+   * Turns the status message into the error. If that edit fails (Telegram
+   * rate limits, or the status was never sent), the error goes out as a new
+   * reply, so a status can't be left saying "Sending…".
+   */
   async fail(text: string): Promise<void> {
-    if (this.messageId === null) {
-      await this.api
-        .sendMessage(this.chatId, text, { reply_parameters: this.replyParameters })
-        .catch(() => {});
-      return;
-    }
-    this.update(text, true);
     await this.queue;
+    const messageId = this.messageId;
+    if (messageId !== null) {
+      const edited = await withRateLimitRetry(() =>
+        this.api.editMessageText(this.chatId, messageId, text),
+      );
+      if (edited) return;
+      await this.api.deleteMessage(this.chatId, messageId).catch(() => {});
+    }
+    const sent = await withRateLimitRetry(() =>
+      this.api.sendMessage(this.chatId, text, { reply_parameters: this.replyParameters }),
+    );
+    if (!sent) console.error("Video link: couldn't report the error either:", text);
   }
 
   /** The video is the result, so the status message goes away. */
   async remove(): Promise<void> {
     await this.queue;
-    if (this.messageId === null) return;
-    await this.api.deleteMessage(this.chatId, this.messageId).catch(() => {});
+    const messageId = this.messageId;
+    if (messageId === null) return;
+    const deleted = await withRateLimitRetry(() =>
+      this.api.deleteMessage(this.chatId, messageId),
+    );
+    // Can't delete it: at least don't leave it saying "Sending…".
+    if (!deleted) {
+      await this.api.editMessageText(this.chatId, messageId, "✅ Sent!").catch(() => {});
+    }
+  }
+}
+
+/**
+ * grammY types its signal parameter with the old abort-controller package's
+ * AbortSignal; at runtime it takes Node's built-in one.
+ */
+function telegramSignal(signal: AbortSignal): Parameters<Api["sendVideo"]>[3] {
+  return signal as unknown as Parameters<Api["sendVideo"]>[3];
+}
+
+/** Longest Telegram "retry after" wait worth sitting through. */
+const MAX_RETRY_AFTER_SECONDS = 10;
+
+/** Seconds Telegram asked to wait (429 Too Many Requests), or null. */
+function retryAfterSeconds(error: unknown): number | null {
+  if (error instanceof GrammyError && error.error_code === 429) {
+    return error.parameters.retry_after ?? 1;
+  }
+  return null;
+}
+
+/** Runs a Telegram call, waiting once if rate-limited. True when it worked. */
+async function withRateLimitRetry(call: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await call();
+    return true;
+  } catch (error) {
+    const wait = retryAfterSeconds(error);
+    if (wait === null || wait > MAX_RETRY_AFTER_SECONDS) {
+      console.error("Video link: Telegram call failed:", error);
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+    try {
+      await call();
+      return true;
+    } catch (retryError) {
+      console.error("Video link: Telegram call failed after waiting:", retryError);
+      return false;
+    }
   }
 }
 
@@ -603,24 +683,35 @@ export async function sendVideosForLinks(
   links: VideoLink[],
   deps: SendVideoLinksDeps = {},
 ): Promise<void> {
-  const fetchImpl = deps.fetchImpl ?? fetch;
+  const now = deps.now ?? Date.now;
+  const deadline = now() + (deps.timeBudgetMs ?? VIDEO_LINK_TIME_BUDGET_MS);
   const reply_parameters = {
     message_id: replyToMessageId,
     allow_sending_without_reply: true,
   };
 
   for (const link of links) {
+    // Everything for this link stops at the deadline, downloads and the
+    // upload to Telegram included, so there is time left to say what happened.
+    const timeLeft = deadline - now();
+    const signal = AbortSignal.timeout(Math.max(0, timeLeft));
+    const baseFetch = deps.fetchImpl ?? fetch;
+    const fetchImpl: FetchLike = (input, init) => baseFetch(input, { ...init, signal });
+
     const name = PLATFORM_LABEL[link.platform];
     const status = new StatusMessage(
       api,
       chatId,
       reply_parameters,
       deps.progressIntervalMs ?? PROGRESS_EDIT_INTERVAL_MS,
-      deps.now ?? Date.now,
+      now,
     );
     let stage: FailedStage = "resolve";
 
     try {
+      if (timeLeft < (deps.minTimePerLinkMs ?? MIN_TIME_PER_LINK_MS)) {
+        throw new VideoLinkTimeoutError();
+      }
       await status.start(`📥 Got the ${name} link! Finding the video…`);
       const media = await resolveVideoLink(link, fetchImpl, deps.env ?? process.env);
       const caption = buildVideoCaption(link.platform, media);
@@ -646,7 +737,7 @@ export async function sendVideosForLinks(
           width: info?.width ?? media.width,
           height: info?.height ?? media.height,
           reply_parameters,
-        });
+        }, telegramSignal(signal));
       } else {
         const photos: Uint8Array[] = [];
         for (const url of media.urls) {
@@ -667,11 +758,13 @@ export async function sendVideosForLinks(
             caption: i === 0 ? caption : undefined,
           })),
           { reply_parameters },
+          telegramSignal(signal),
         );
       }
       await status.remove();
-    } catch (error) {
-      console.error(`Video link failed at ${stage} for ${link.url}:`, error);
+    } catch (caught) {
+      const error = signal.aborted ? new VideoLinkTimeoutError() : caught;
+      console.error(`Video link failed at ${stage} for ${link.url}:`, caught);
       await status.fail(formatVideoLinkError(link.platform, stage, error));
     }
   }

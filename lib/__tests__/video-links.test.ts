@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { GrammyError } from "grammy";
 
 const { mockGetDb } = vi.hoisted(() => ({ mockGetDb: vi.fn() }));
 vi.mock("../db", () => ({ getDb: mockGetDb }));
@@ -391,4 +392,118 @@ describe("sendVideosForLinks", () => {
 
     expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("couldn't find that Facebook video");
   });
+
+  function tiktokFetch() {
+    const video = buildMp4(720, 1280, 5);
+    return vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, data: { play: "https://cdn/v.mp4" } }))
+      .mockResolvedValueOnce(new Response(video));
+  }
+
+  const tiktok = [{ platform: "tiktok" as const, url: "https://vt.tiktok.com/A1" }];
+
+  it("stops an upload that runs past the time limit and says so", async () => {
+    const api = fakeApi();
+    api.sendVideo.mockImplementation(
+      (_chat: number, _file: unknown, _opts: unknown, signal: AbortSignal) =>
+        new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(new Error("aborted"))),
+        ),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+      timeBudgetMs: 50,
+      minTimePerLinkMs: 0,
+    });
+
+    expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe(
+      "⏱ That TikTok video took too long to send, so I stopped. Try sending the link again.",
+    );
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("doesn't start a link when too little time is left", async () => {
+    const api = fakeApi();
+    const fetchImpl = vi.fn();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl,
+      env: {},
+      timeBudgetMs: 1000,
+    });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(api.sendMessage.mock.calls[0][1]).toContain("took too long");
+  });
+
+  it("waits and retries when Telegram rate-limits the error edit", async () => {
+    const api = fakeApi();
+    api.sendVideo.mockRejectedValue(new Error("Request Entity Too Large"));
+    api.editMessageText.mockImplementation((_c: number, _m: number, text: string) =>
+      text.startsWith("❌") && api.editMessageText.mock.calls.filter((c) => c[2] === text).length === 1
+        ? Promise.reject(rateLimited(0))
+        : Promise.resolve({}),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+    });
+
+    const errorEdits = api.editMessageText.mock.calls.filter((c) => c[2].startsWith("❌"));
+    expect(errorEdits).toHaveLength(2);
+    expect(errorEdits[0][2]).toBe("❌ Telegram didn't accept the TikTok video.");
+  });
+
+  it("sends the error as a new reply when the status can't be edited", async () => {
+    const api = fakeApi();
+    api.sendVideo.mockRejectedValue(new Error("Request Entity Too Large"));
+    api.editMessageText.mockImplementation((_c: number, _m: number, text: string) =>
+      text.startsWith("❌") ? Promise.reject(new Error("message to edit not found")) : Promise.resolve({}),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+    });
+
+    expect(api.deleteMessage).toHaveBeenCalledWith(-100, 99);
+    expect(api.sendMessage.mock.calls.at(-1)?.[1]).toBe(
+      "❌ Telegram didn't accept the TikTok video.",
+    );
+  });
+
+  it("marks the status sent when it can't be deleted", async () => {
+    const api = fakeApi();
+    api.deleteMessage.mockRejectedValue(new Error("message can't be deleted"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+    });
+
+    expect(api.sendVideo).toHaveBeenCalledTimes(1);
+    expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe("✅ Sent!");
+  });
 });
+
+function rateLimited(retryAfter: number): GrammyError {
+  return new GrammyError(
+    "Too Many Requests",
+    { ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: retryAfter } },
+    "editMessageText",
+    {},
+  );
+}
