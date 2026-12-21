@@ -11,6 +11,15 @@ export interface Mp4VideoInfo {
   height: number;
   /** Whole seconds, when the file says. */
   duration?: number;
+  /** The video sample entry's four-character code, e.g. "avc1" (H.264) or "hvc1" (H.265). */
+  codec?: string;
+}
+
+/** Sample entry codes for H.265/HEVC, which many Telegram apps can't play. */
+const HEVC_CODECS = new Set(["hvc1", "hev1"]);
+
+export function isHevc(info: Mp4VideoInfo | null): boolean {
+  return Boolean(info?.codec && HEVC_CODECS.has(info.codec));
 }
 
 interface Box {
@@ -106,6 +115,23 @@ function readMvhdDuration(view: DataView, box: Box): number | undefined {
   return Math.round(duration / timescale);
 }
 
+/** mdia → minf → stbl → stsd: the first sample entry's type is the codec. */
+function readCodec(view: DataView, trak: Box): string | undefined {
+  let box: Box | null = trak;
+  for (const type of ["mdia", "minf", "stbl", "stsd"]) {
+    box = box && findChild(view, box, type);
+  }
+  // version/flags(4) entry_count(4), then the first entry box.
+  const entry = box ? box.start + 8 : -1;
+  if (!box || entry + 8 > box.end) return undefined;
+  return String.fromCharCode(
+    view.getUint8(entry + 4),
+    view.getUint8(entry + 5),
+    view.getUint8(entry + 6),
+    view.getUint8(entry + 7),
+  );
+}
+
 /** The video track's display size, or null when the file isn't a readable MP4. */
 export function readMp4VideoInfo(bytes: Uint8Array): Mp4VideoInfo | null {
   try {
@@ -115,6 +141,7 @@ export function readMp4VideoInfo(bytes: Uint8Array): Mp4VideoInfo | null {
     if (!moov) return null;
 
     let size: TrackSize | null = null;
+    let videoTrak: Box | null = null;
     for (const trak of boxes(view, moov.start, moov.end)) {
       if (trak.type !== "trak") continue;
       const tkhd = findChild(view, trak, "tkhd");
@@ -123,16 +150,24 @@ export function readMp4VideoInfo(bytes: Uint8Array): Mp4VideoInfo | null {
       const handler = handlerType(view, trak);
       if (handler === "vide") {
         size = trackSize;
+        videoTrak = trak;
         break;
       }
       // No handler box: take the first track with a size (audio has none).
-      if (handler === null && !size) size = trackSize;
+      if (handler === null && !size) {
+        size = trackSize;
+        videoTrak = trak;
+      }
     }
-    if (!size) return null;
+    if (!size || !videoTrak) return null;
 
+    const info: Mp4VideoInfo = { ...size };
     const mvhd = findChild(view, moov, "mvhd");
     const duration = mvhd ? readMvhdDuration(view, mvhd) : undefined;
-    return duration ? { ...size, duration } : size;
+    if (duration) info.duration = duration;
+    const codec = readCodec(view, videoTrak);
+    if (codec) info.codec = codec;
+    return info;
   } catch {
     return null;
   }

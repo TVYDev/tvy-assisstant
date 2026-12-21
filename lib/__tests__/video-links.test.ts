@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { GrammyError } from "grammy";
 
-const { mockGetDb } = vi.hoisted(() => ({ mockGetDb: vi.fn() }));
+const { mockGetDb, mockGetConfigOptional, mockSetConfig } = vi.hoisted(() => ({
+  mockGetDb: vi.fn(),
+  mockGetConfigOptional: vi.fn(),
+  mockSetConfig: vi.fn(),
+}));
 vi.mock("../db", () => ({ getDb: mockGetDb }));
+vi.mock("../youtube-subscription", () => ({
+  getConfigOptional: mockGetConfigOptional,
+  setConfig: mockSetConfig,
+}));
 
 import {
   MediaTooLargeError,
@@ -17,6 +26,10 @@ import {
   resolveTikTok,
   resolveVideoLink,
   sendVideosForLinks,
+  VIDEO_LINKS_DM_CONFIG_KEY,
+  parseVideoLinksDmEnabled,
+  setVideoLinksDmEnabled,
+  videoLinksAllowed,
 } from "../video-links";
 import { buildMp4 } from "./mp4-fixture";
 
@@ -33,6 +46,68 @@ function bytesResponse(size: number, headers: Record<string, string> = {}): Resp
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe("videoLinksAllowed", () => {
+  const OWNER = 42;
+
+  /** getDb() whose select(...).limit() resolves to `rows`. */
+  function dbWithRows(rows: unknown[]) {
+    const chain = {
+      select: () => chain,
+      from: () => chain,
+      where: () => chain,
+      limit: () => Promise.resolve(rows),
+    };
+    mockGetDb.mockReturnValue(chain);
+  }
+
+  it("always allows the owner's private chat, even when private chats are off", async () => {
+    mockGetConfigOptional.mockResolvedValue("false");
+    await expect(
+      videoLinksAllowed({ chatType: "private", chatId: OWNER, fromId: OWNER, ownerId: OWNER }),
+    ).resolves.toBe(true);
+    expect(mockGetConfigOptional).not.toHaveBeenCalled();
+  });
+
+  it("allows other people's private chats by default", async () => {
+    mockGetConfigOptional.mockResolvedValue(null);
+    await expect(
+      videoLinksAllowed({ chatType: "private", chatId: 7, fromId: 7, ownerId: OWNER }),
+    ).resolves.toBe(true);
+    expect(mockGetConfigOptional).toHaveBeenCalledWith(VIDEO_LINKS_DM_CONFIG_KEY);
+  });
+
+  it("refuses other people's private chats when turned off", async () => {
+    mockGetConfigOptional.mockResolvedValue("false");
+    await expect(
+      videoLinksAllowed({ chatType: "private", chatId: 7, fromId: 7, ownerId: OWNER }),
+    ).resolves.toBe(false);
+  });
+
+  it("allows a group only when it was turned on", async () => {
+    dbWithRows([{ chatId: -100 }]);
+    await expect(
+      videoLinksAllowed({ chatType: "supergroup", chatId: -100, fromId: 7, ownerId: OWNER }),
+    ).resolves.toBe(true);
+    dbWithRows([]);
+    await expect(
+      videoLinksAllowed({ chatType: "group", chatId: -100, fromId: OWNER, ownerId: OWNER }),
+    ).resolves.toBe(false);
+  });
+
+  it("ignores channels", async () => {
+    await expect(
+      videoLinksAllowed({ chatType: "channel", chatId: -100, fromId: undefined, ownerId: OWNER }),
+    ).resolves.toBe(false);
+  });
+
+  it("stores the private-chat switch", async () => {
+    await setVideoLinksDmEnabled(false);
+    expect(mockSetConfig).toHaveBeenCalledWith(VIDEO_LINKS_DM_CONFIG_KEY, "false");
+    expect(parseVideoLinksDmEnabled(" FALSE ")).toBe(false);
+    expect(parseVideoLinksDmEnabled("true")).toBe(true);
+  });
 });
 
 describe("classifyVideoUrl", () => {
@@ -146,6 +221,7 @@ describe("resolveTikTok", () => {
     expect(media).toEqual({
       kind: "video",
       url: "https://www.tikwm.com/video/media/hdplay/1.mp4",
+      fallbackUrl: "https://cdn.example/sd.mp4",
       title: "funny cat",
       author: "@catlover",
       duration: 12,
@@ -391,4 +467,167 @@ describe("sendVideosForLinks", () => {
 
     expect(api.sendMessage.mock.calls.at(-1)?.[1]).toContain("couldn't find that Facebook video");
   });
+
+  function tiktokFetch() {
+    const video = buildMp4(720, 1280, 5);
+    return vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({ code: 0, data: { play: "https://cdn/v.mp4" } }))
+      .mockResolvedValueOnce(new Response(video));
+  }
+
+  const tiktok = [{ platform: "tiktok" as const, url: "https://vt.tiktok.com/A1" }];
+
+  it("stops an upload that runs past the time limit and says so", async () => {
+    const api = fakeApi();
+    api.sendVideo.mockImplementation(
+      (_chat: number, _file: unknown, _opts: unknown, signal: AbortSignal) =>
+        new Promise((_, reject) =>
+          signal.addEventListener("abort", () => reject(new Error("aborted"))),
+        ),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+      timeBudgetMs: 50,
+      minTimePerLinkMs: 0,
+    });
+
+    expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe(
+      "⏱ That TikTok video took too long to send, so I stopped. Try sending the link again.",
+    );
+    expect(api.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it("doesn't start a link when too little time is left", async () => {
+    const api = fakeApi();
+    const fetchImpl = vi.fn();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl,
+      env: {},
+      timeBudgetMs: 1000,
+    });
+
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(api.sendMessage.mock.calls[0][1]).toContain("took too long");
+  });
+
+  it("waits and retries when Telegram rate-limits the error edit", async () => {
+    const api = fakeApi();
+    api.sendVideo.mockRejectedValue(new Error("Request Entity Too Large"));
+    api.editMessageText.mockImplementation((_c: number, _m: number, text: string) =>
+      text.startsWith("❌") && api.editMessageText.mock.calls.filter((c) => c[2] === text).length === 1
+        ? Promise.reject(rateLimited(0))
+        : Promise.resolve({}),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+    });
+
+    const errorEdits = api.editMessageText.mock.calls.filter((c) => c[2].startsWith("❌"));
+    expect(errorEdits).toHaveLength(2);
+    expect(errorEdits[0][2]).toBe("❌ Telegram didn't accept the TikTok video.");
+  });
+
+  it("sends the error as a new reply when the status can't be edited", async () => {
+    const api = fakeApi();
+    api.sendVideo.mockRejectedValue(new Error("Request Entity Too Large"));
+    api.editMessageText.mockImplementation((_c: number, _m: number, text: string) =>
+      text.startsWith("❌") ? Promise.reject(new Error("message to edit not found")) : Promise.resolve({}),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+    });
+
+    expect(api.deleteMessage).toHaveBeenCalledWith(-100, 99);
+    expect(api.sendMessage.mock.calls.at(-1)?.[1]).toBe(
+      "❌ Telegram didn't accept the TikTok video.",
+    );
+  });
+
+  it("marks the status sent when it can't be deleted", async () => {
+    const api = fakeApi();
+    api.deleteMessage.mockRejectedValue(new Error("message can't be deleted"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, {
+      fetchImpl: tiktokFetch(),
+      env: {},
+      progressIntervalMs: 0,
+    });
+
+    expect(api.sendVideo).toHaveBeenCalledTimes(1);
+    expect(api.editMessageText.mock.calls.at(-1)?.[2]).toBe("✅ Sent!");
+  });
+
+  function hdAndSdFetch(hd: Uint8Array<ArrayBuffer>, sd: Uint8Array<ArrayBuffer>) {
+    return vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 0, data: { hdplay: "https://cdn/hd.mp4", play: "https://cdn/sd.mp4" } }),
+      )
+      .mockResolvedValueOnce(new Response(hd))
+      .mockResolvedValueOnce(new Response(sd));
+  }
+
+  it("sends the H.264 file when TikTok's HD file is H.265", async () => {
+    const api = fakeApi();
+    const fetchImpl = hdAndSdFetch(
+      buildMp4(720, 1280, 133, { codec: "hvc1" }),
+      buildMp4(576, 1024, 133, { codec: "avc1" }),
+    );
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(fetchImpl.mock.calls.map((c) => c[0])).toContain("https://cdn/sd.mp4");
+    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 576, height: 1024 });
+  });
+
+  it("keeps the HD file when it's already H.264", async () => {
+    const api = fakeApi();
+    const fetchImpl = hdAndSdFetch(buildMp4(720, 1280, 5), buildMp4(576, 1024, 5));
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 720, height: 1280 });
+  });
+
+  it("sends the H.265 file when the H.264 download fails", async () => {
+    const api = fakeApi();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse({ code: 0, data: { hdplay: "https://cdn/hd.mp4", play: "https://cdn/sd.mp4" } }),
+      )
+      .mockResolvedValueOnce(new Response(buildMp4(720, 1280, 5, { codec: "hvc1" })))
+      .mockResolvedValueOnce(new Response("nope", { status: 500 }));
+
+    await sendVideosForLinks(api as never, -100, 7, tiktok, { fetchImpl, env: {} });
+
+    expect(api.sendVideo.mock.calls[0][2]).toMatchObject({ width: 720, height: 1280 });
+  });
 });
+
+function rateLimited(retryAfter: number): GrammyError {
+  return new GrammyError(
+    "Too Many Requests",
+    { ok: false, error_code: 429, description: "Too Many Requests", parameters: { retry_after: retryAfter } },
+    "editMessageText",
+    {},
+  );
+}
