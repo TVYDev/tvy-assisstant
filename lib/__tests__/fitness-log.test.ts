@@ -318,6 +318,14 @@ describe("fitness log keyboards", () => {
     const sessions = keyboard.map((button) => button.callback_data);
     expect(sessions).toContain("fl:s:chest");
     expect(sessions).toContain("fl:s:cardio");
+    expect(keyboard).toContainEqual({
+      text: "Chest & Triceps",
+      callback_data: "fl:s:chest & triceps",
+    });
+    expect(keyboard).toContainEqual({
+      text: "Back & Biceps",
+      callback_data: "fl:s:back & biceps",
+    });
   });
 
   it("buildMinutesKeyboard includes preset durations", () => {
@@ -330,6 +338,7 @@ describe("fitness log keyboards", () => {
     expect(parseFitnessLogCallback("fl:g:rest")).toBe("rest");
     expect(parseFitnessLogCallback("fl:g:skip")).toBe("skip");
     expect(parseFitnessLogCallback("fl:s:chest")).toBe("chest");
+    expect(parseFitnessLogCallback("fl:s:chest & triceps")).toBe("chest & triceps");
     expect(parseFitnessLogCallback("fl:m:45")).toBe("45");
     expect(parseFitnessLogCallback("fl:x:nope")).toBeNull();
   });

@@ -31,6 +31,8 @@ describe("parseCambridgeWordOfTheDay", () => {
       definition: "either of the two occasions in the year when day & night are equal",
       pronounciationRegion: "UK",
       pronounciation: "/ˈek.wɪ.nɒks/",
+      sourceUrl:
+        "https://dictionary.cambridge.org/dictionary/english/equinox#cald4-1",
       audioUrl:
         "https://dictionary.cambridge.org/media/english/uk_pron/u/uke/ukepi/ukepito028.mp3",
       audio: null,
@@ -48,6 +50,7 @@ describe("formatWordOfTheDayReport", () => {
     definition: "when day & night are equal",
     pronounciationRegion: "UK",
     pronounciation: "/ˈek/",
+    sourceUrl: null,
   };
 
   it("reports a saved word", () => {
@@ -75,6 +78,7 @@ describe("formatWordLesson", () => {
       definition: "fish & chips",
       pronounciationRegion: "UK",
       pronounciation: "/eɪ/",
+      sourceUrl: null,
       audioUrl: null,
       audio: null,
     });
@@ -92,12 +96,28 @@ describe("formatWordLesson", () => {
     );
   });
 
+  it("links to the dictionary page", () => {
+    const text = formatWordLesson({
+      word: "equinox",
+      definition: "equal day and night",
+      pronounciationRegion: null,
+      pronounciation: null,
+      sourceUrl: 'https://example.com/?a=1&b="2"',
+      audioUrl: null,
+      audio: null,
+    });
+    expect(text).toContain(
+      '\n\n🔗 <a href="https://example.com/?a=1&amp;b=&quot;2&quot;">Learn more</a>',
+    );
+  });
+
   it("omits pronunciation when the word has none", () => {
     const text = formatWordLesson({
       word: "equinox",
       definition: "when day and night are equal",
       pronounciationRegion: null,
       pronounciation: null,
+      sourceUrl: null,
       audioUrl: null,
       audio: null,
     });

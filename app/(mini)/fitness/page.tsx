@@ -30,6 +30,8 @@ const GYM_SESSIONS = [
   "triceps",
   "biceps",
   "legs",
+  "chest & triceps",
+  "back & biceps",
   "cardio",
 ] as const;
 

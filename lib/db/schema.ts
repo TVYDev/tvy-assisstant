@@ -218,6 +218,7 @@ export const words = pgTable("words", {
   pronounciationRegion: varchar("pronounciation_region", { length: 50 }),
   pronounciation: varchar("pronounciation", { length: 250 }),
   pronounciationAudio: bytea("pronounciation_audio"),
+  sourceUrl: text("source_url"),
   createdAt: timestamp("created_at", { mode: "string" }).notNull().defaultNow(),
 });
 
