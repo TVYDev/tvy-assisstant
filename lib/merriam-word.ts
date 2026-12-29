@@ -2,6 +2,8 @@ import { decodeHtml, type CambridgeWordOfTheDay } from "./cambridge-word";
 
 const FEED_URL = "https://www.merriam-webster.com/wotd/feed/rss2";
 const DICTIONARY_API_URL = "https://api.dictionaryapi.dev/api/v2/entries/en";
+const PAGE_URL_PATTERN =
+  /^https:\/\/www\.merriam-webster\.com\/word-of-the-day\/\S+$/;
 const TIMEOUT_MS = 10_000;
 /** The size of the `words.definition` column. */
 const MAX_DEFINITION_LENGTH = 500;
@@ -23,6 +25,7 @@ export function parseMerriamWordOfTheDay(
     )?.[1] ?? "";
 
   const description = cdata("description");
+  const link = cdata("link").trim();
   const word = plainText(cdata("title"));
   const full = plainText(
     description.match(/<br\s*\/?>\s*<p>([\s\S]*?)<\/p>/)?.[1] ?? "",
@@ -40,18 +43,10 @@ export function parseMerriamWordOfTheDay(
     definition,
     pronounciationRegion: spoken ? "US" : null,
     pronounciation: spoken ? `\\${decodeHtml(spoken)}\\` : null,
+    sourceUrl: PAGE_URL_PATTERN.test(link) ? link : null,
     audioUrl: null,
     audio: null,
   };
-}
-
-/** The newest word's own page, from the feed's first item. */
-function parsePageUrl(xml: string): string | null {
-  return (
-    xml.match(
-      /<item>[\s\S]*?<link>\s*<!\[CDATA\[\s*(https:\/\/www\.merriam-webster\.com\/word-of-the-day\/[^\s\]]+)/,
-    )?.[1] ?? null
-  );
 }
 
 /** Reads the recording behind the page's pronunciation button. */
@@ -133,13 +128,12 @@ export async function fetchMerriamWordOfTheDay(): Promise<CambridgeWordOfTheDay>
       `Merriam-Webster returned ${response.status} ${response.statusText}`,
     );
   }
-  const xml = await response.text();
-  const parsed = parseMerriamWordOfTheDay(xml);
+  const parsed = parseMerriamWordOfTheDay(await response.text());
   if (!parsed) {
     throw new Error("Merriam-Webster word of the day was not found in the feed.");
   }
   return {
     ...parsed,
-    ...(await fetchWordAudio(parsed.word, parsePageUrl(xml))),
+    ...(await fetchWordAudio(parsed.word, parsed.sourceUrl)),
   };
 }

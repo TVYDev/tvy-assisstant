@@ -6,6 +6,8 @@ export interface CambridgeWordOfTheDay {
   definition: string;
   pronounciationRegion: string | null;
   pronounciation: string | null;
+  /** The dictionary page to read more about the word. */
+  sourceUrl: string | null;
   audioUrl: string | null;
   audio: Buffer | null;
 }
@@ -22,7 +24,7 @@ export function formatWordOfTheDayReport(input: {
   skipped?: boolean;
   entry?: Pick<
     CambridgeWordOfTheDay,
-    "word" | "definition" | "pronounciationRegion" | "pronounciation"
+    "word" | "definition" | "pronounciationRegion" | "pronounciation" | "sourceUrl"
   > | null;
   note?: string | null;
   error?: string;
@@ -57,6 +59,10 @@ export function formatWordLesson(entry: CambridgeWordOfTheDay): string {
     lines.push("", "📣", escapeHtml(spoken));
   }
   lines.push("", "📋", escapeHtml(entry.definition));
+  if (entry.sourceUrl) {
+    const href = escapeHtml(entry.sourceUrl).replaceAll('"', "&quot;");
+    lines.push("", `🔗 <a href="${href}">Learn more</a>`);
+  }
   return lines.join("\n");
 }
 
@@ -80,7 +86,7 @@ export function parseCambridgeWordOfTheDay(
 
   const block = html.slice(marker, marker + 5000);
   const wordMatch = block.match(
-    /class="[^"]*\bwotd-hw\b[^"]*">\s*<a[^>]*>([^<]+)<\/a>/,
+    /class="[^"]*\bwotd-hw\b[^"]*">\s*<a[^>]*href="([^"]+)"[^>]*>([^<]+)<\/a>/,
   );
   const definitionMatch = block.match(
     /<div class="hoh[^"]*">\s*<p[^>]*>([^<]+)<\/p>/,
@@ -94,10 +100,11 @@ export function parseCambridgeWordOfTheDay(
   );
 
   return {
-    word: decodeHtml(wordMatch[1]),
+    word: decodeHtml(wordMatch[2]),
     definition: decodeHtml(definitionMatch[1]),
     pronounciationRegion: regionMatch ? decodeHtml(regionMatch[1]) : null,
     pronounciation: ipaMatch ? decodeHtml(ipaMatch[1]) : null,
+    sourceUrl: new URL(decodeHtml(wordMatch[1]), CAMBRIDGE_ORIGIN).href,
     audioUrl: audioMatch ? new URL(audioMatch[1], CAMBRIDGE_ORIGIN).href : null,
     audio: null,
   };

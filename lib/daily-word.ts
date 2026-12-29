@@ -12,6 +12,7 @@ export type DailyWordLesson = {
   definition: string;
   pronounciationRegion: string | null;
   pronounciation: string | null;
+  sourceUrl: string | null;
   hasAudio: boolean;
   pronounciationAudio: Buffer | null;
 };
@@ -25,6 +26,7 @@ function wordColumns() {
     definition: words.definition,
     pronounciationRegion: words.pronounciationRegion,
     pronounciation: words.pronounciation,
+    sourceUrl: words.sourceUrl,
     hasAudio: sql<boolean>`${words.pronounciationAudio} IS NOT NULL`.as(
       "has_audio",
     ),

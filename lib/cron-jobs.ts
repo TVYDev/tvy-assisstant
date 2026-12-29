@@ -183,7 +183,10 @@ async function sendWordOfTheDayReport(text: string): Promise<string | null> {
   if (!ownerId) return "OWNER_TELEGRAM_ID is not set";
   try {
     const api = await getBotApi();
-    await api.sendMessage(ownerId, text, { parse_mode: "HTML" });
+    await api.sendMessage(ownerId, text, {
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
     return null;
   } catch (error) {
     return error instanceof Error ? error.message : "Failed to message you";
@@ -283,6 +286,7 @@ export async function runWordOfTheDayCron(
         pronounciationRegion: entry.pronounciationRegion,
         pronounciation: entry.pronounciation,
         pronounciationAudio: entry.audio,
+        sourceUrl: entry.sourceUrl,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Unknown error";
@@ -354,7 +358,10 @@ export async function runRandomWordCron(
             title: entry.word,
           });
         } else {
-          await api.sendMessage(chatId, lesson, { parse_mode: "HTML" });
+          await api.sendMessage(chatId, lesson, {
+            parse_mode: "HTML",
+            link_preview_options: { is_disabled: true },
+          });
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : "send failed";

@@ -27,6 +27,8 @@ describe("parseMerriamWordOfTheDay", () => {
       definition: "To propitiate someone is to gain favor & goodwill.",
       pronounciationRegion: "US",
       pronounciation: "\\proh-PISH-ee-ayt\\",
+      sourceUrl:
+        "https://www.merriam-webster.com/word-of-the-day/propitiate-2026-12-21",
       audioUrl: null,
       audio: null,
     });
