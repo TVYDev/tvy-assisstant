@@ -45,38 +45,82 @@ export function parseMerriamWordOfTheDay(
   };
 }
 
+/** The newest word's own page, from the feed's first item. */
+function parsePageUrl(xml: string): string | null {
+  return (
+    xml.match(
+      /<item>[\s\S]*?<link>\s*<!\[CDATA\[\s*(https:\/\/www\.merriam-webster\.com\/word-of-the-day\/[^\s\]]+)/,
+    )?.[1] ?? null
+  );
+}
+
+/** Reads the recording behind the page's pronunciation button. */
+export function parseMerriamAudioUrl(html: string): string | null {
+  const button = html.match(/<mw-pronunciation-button\b[^>]*>/)?.[0];
+  return (
+    button?.match(
+      /\bsrc="(https:\/\/media\.merriam-webster\.com\/[^"]+\.mp3)"/,
+    )?.[1] ?? null
+  );
+}
+
+async function findMerriamAudioUrl(pageUrl: string): Promise<string | null> {
+  const response = await fetch(pageUrl, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  return response.ok ? parseMerriamAudioUrl(await response.text()) : null;
+}
+
+async function findDictionaryApiAudioUrl(word: string): Promise<string | null> {
+  const response = await fetch(
+    `${DICTIONARY_API_URL}/${encodeURIComponent(word)}`,
+    { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) },
+  );
+  if (!response.ok) return null;
+  const entries = (await response.json()) as {
+    phonetics?: { audio?: string }[];
+  }[];
+  const urls = entries
+    .flatMap((entry) => entry.phonetics ?? [])
+    .map((phonetic) => phonetic.audio)
+    .filter((url): url is string => !!url && url.endsWith(".mp3"));
+  // The feed's pronunciation is American, so prefer a matching recording.
+  return urls.find((url) => url.endsWith("-us.mp3")) ?? urls[0] ?? null;
+}
+
 /**
  * The feed's own audio is a two-minute podcast, so the spoken word comes from
- * dictionaryapi.dev. Audio is optional: any failure means no audio.
+ * the word's page. dictionaryapi.dev is the backup, but it has no recording
+ * for many words. Audio is optional: any failure means no audio.
  */
 async function fetchWordAudio(
   word: string,
+  pageUrl: string | null,
 ): Promise<{ audioUrl: string; audio: Buffer } | null> {
-  try {
-    const signal = AbortSignal.timeout(TIMEOUT_MS);
-    const response = await fetch(
-      `${DICTIONARY_API_URL}/${encodeURIComponent(word)}`,
-      { cache: "no-store", signal },
-    );
-    if (!response.ok) return null;
-    const entries = (await response.json()) as {
-      phonetics?: { audio?: string }[];
-    }[];
-    const urls = entries
-      .flatMap((entry) => entry.phonetics ?? [])
-      .map((phonetic) => phonetic.audio)
-      .filter((url): url is string => !!url && url.endsWith(".mp3"));
-    // The feed's pronunciation is American, so prefer a matching recording.
-    const audioUrl = urls.find((url) => url.endsWith("-us.mp3")) ?? urls[0];
-    if (!audioUrl) return null;
-
-    const file = await fetch(audioUrl, { cache: "no-store", signal });
-    if (!file.ok) return null;
-    const audio = Buffer.from(await file.arrayBuffer());
-    return audio.length > 0 ? { audioUrl, audio } : null;
-  } catch {
-    return null;
+  const sources = [
+    async () => (pageUrl ? findMerriamAudioUrl(pageUrl) : null),
+    () => findDictionaryApiAudioUrl(word),
+  ];
+  for (const findUrl of sources) {
+    try {
+      const audioUrl = await findUrl();
+      if (!audioUrl) continue;
+      const file = await fetch(audioUrl, {
+        cache: "no-store",
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (!file.ok) {
+        console.warn(`Word audio returned ${file.status}: ${audioUrl}`);
+        continue;
+      }
+      const audio = Buffer.from(await file.arrayBuffer());
+      if (audio.length > 0) return { audioUrl, audio };
+    } catch (error) {
+      console.warn(`Word audio failed for "${word}":`, error);
+    }
   }
+  return null;
 }
 
 export async function fetchMerriamWordOfTheDay(): Promise<CambridgeWordOfTheDay> {
@@ -89,9 +133,13 @@ export async function fetchMerriamWordOfTheDay(): Promise<CambridgeWordOfTheDay>
       `Merriam-Webster returned ${response.status} ${response.statusText}`,
     );
   }
-  const parsed = parseMerriamWordOfTheDay(await response.text());
+  const xml = await response.text();
+  const parsed = parseMerriamWordOfTheDay(xml);
   if (!parsed) {
     throw new Error("Merriam-Webster word of the day was not found in the feed.");
   }
-  return { ...parsed, ...(await fetchWordAudio(parsed.word)) };
+  return {
+    ...parsed,
+    ...(await fetchWordAudio(parsed.word, parsePageUrl(xml))),
+  };
 }

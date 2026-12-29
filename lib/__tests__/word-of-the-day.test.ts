@@ -5,7 +5,7 @@ import { fetchWordOfTheDay } from "../word-of-the-day";
 
 function feed(definition: string) {
   return `<rss><channel><title>Merriam-Webster's Word of the Day</title>
-<item><title><![CDATA[propitiate]]></title><description><![CDATA[<font>
+<item><title><![CDATA[propitiate]]></title><link><![CDATA[https://www.merriam-webster.com/word-of-the-day/propitiate-2026-12-21]]></link><description><![CDATA[<font>
   <p><strong><font color="#000066">Merriam-Webster's Word of the Day for December 21, 2026 is:</font></strong></p>
   <p>
     <strong>propitiate</strong> &#149; \\proh-PISH-ee-ayt\\&nbsp; &#149; <em>verb</em><br />
@@ -67,10 +67,30 @@ describe("fetchWordOfTheDay", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to Merriam-Webster, with American audio, on a 403", async () => {
+  const pageHtml = `<mw-pronunciation-button
+    src="https://media.merriam-webster.com/audio/prons/en/us/mp3/p/propit01.mp3"
+    word="propitiate"
+></mw-pronunciation-button>`;
+
+  it("takes the audio from the word's Merriam-Webster page", async () => {
     fetchMock.mockImplementation(async (url) => {
       if (url.includes("cambridge")) return forbidden();
-      if (url.includes("merriam")) return new Response(xml);
+      if (url.endsWith("/rss2")) return new Response(xml);
+      if (url.endsWith("/propitiate-2026-12-21")) return new Response(pageHtml);
+      if (url.endsWith("/propit01.mp3")) return new Response("mw mp3");
+      throw new Error(`unexpected ${url}`);
+    });
+    const { entry } = await fetchWordOfTheDay();
+    expect(entry.audioUrl).toContain("media.merriam-webster.com");
+    expect(entry.audio?.toString()).toBe("mw mp3");
+  });
+
+  it("uses dictionaryapi.dev when Merriam-Webster refuses the audio file", async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes("cambridge")) return forbidden();
+      if (url.endsWith("/rss2")) return new Response(xml);
+      if (url.includes("www.merriam")) return new Response(pageHtml);
+      if (url.includes("media.merriam")) return forbidden();
       if (url.endsWith("-us.mp3")) return new Response("mp3");
       return Response.json([
         {
@@ -94,7 +114,7 @@ describe("fetchWordOfTheDay", () => {
   it("still returns the word when the audio lookup fails", async () => {
     fetchMock.mockImplementation(async (url) => {
       if (url.includes("cambridge")) return forbidden();
-      if (url.includes("merriam")) return new Response(xml);
+      if (url.endsWith("/rss2")) return new Response(xml);
       throw new Error("network down");
     });
     const { entry } = await fetchWordOfTheDay();
