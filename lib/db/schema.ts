@@ -250,6 +250,12 @@ export const groupChats = pgTable("group_chats", {
   ...timestamps,
 });
 
+export const videoLinkGroups = pgTable("video_link_groups", {
+  chatId: bigint("chat_id", { mode: "number" }).primaryKey(),
+  title: text("title"),
+  ...timestamps,
+});
+
 export const telegramUsersRelations = relations(telegramUsers, ({ one }) => ({
   debtRecord: one(debtRecords, {
     fields: [telegramUsers.shortcode],

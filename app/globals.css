@@ -100,3 +100,152 @@ body {
   bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
   z-index: 30;
 }
+
+/* ---------- Mobile polish ---------- */
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+/* 16px inputs keep iOS from zooming when a field gets focus. */
+.mini-app-shell input,
+.mini-app-shell select,
+.mini-app-shell textarea,
+.mini-sheet input,
+.mini-sheet select,
+.mini-sheet textarea {
+  font-size: max(1rem, 16px);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.pressable {
+  transition: transform 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+
+.pressable:active {
+  transform: scale(0.97);
+  opacity: 0.85;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Grouped list (iOS-style inset group). */
+.mini-group {
+  overflow: hidden;
+  border-radius: 1rem;
+  background: var(--color-base-200);
+}
+
+.mini-group > * + * {
+  border-top: 1px solid color-mix(in oklab, var(--color-base-content) 7%, transparent);
+}
+
+.mini-row {
+  display: flex;
+  min-height: 3.25rem;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.625rem 1rem;
+  text-align: left;
+}
+
+.mini-row:is(a, button):active {
+  background: color-mix(in oklab, var(--color-base-content) 6%, transparent);
+}
+
+/* Bottom sheet */
+.mini-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgb(0 0 0 / 0.45);
+  animation: mini-fade-in 160ms ease-out;
+}
+
+.mini-sheet {
+  position: fixed;
+  inset-inline: 0;
+  bottom: 0;
+  z-index: 61;
+  margin-inline: auto;
+  display: flex;
+  max-height: 88dvh;
+  width: 100%;
+  max-width: 28rem;
+  flex-direction: column;
+  border-radius: 1.25rem 1.25rem 0 0;
+  background: var(--color-base-100);
+  color: var(--color-base-content);
+  box-shadow: 0 -12px 40px rgb(0 0 0 / 0.18);
+  padding-bottom: max(1rem, env(safe-area-inset-bottom), var(--tg-safe-bottom, 0px));
+  animation: mini-sheet-up 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes mini-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes mini-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Toasts sit above the dock. */
+.mini-toasts {
+  position: fixed;
+  inset-inline: 0;
+  bottom: calc(5rem + max(0.5rem, env(safe-area-inset-bottom), var(--tg-safe-bottom, 0px)));
+  z-index: 70;
+  margin-inline: auto;
+  display: flex;
+  width: 100%;
+  max-width: 28rem;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-inline: 1rem;
+  pointer-events: none;
+}
+
+.mini-toast {
+  pointer-events: auto;
+  animation: mini-toast-in 200ms ease-out;
+}
+
+@keyframes mini-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mini-sheet,
+  .mini-sheet-backdrop,
+  .mini-toast {
+    animation: none;
+  }
+}

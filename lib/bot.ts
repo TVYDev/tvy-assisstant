@@ -1,4 +1,5 @@
 import { Bot, Keyboard, type Context } from "grammy";
+import { after } from "next/server";
 import { version } from "../package.json";
 import { getMiniAppUrl } from "./mini-app/url";
 import {
@@ -27,6 +28,19 @@ import {
   isYtGroupAlertsEnabled,
   setYtGroupAlertsEnabled,
 } from "./yt-group-alerts";
+import {
+  findVideoLinksInMessage,
+  formatVideoLinkGroups,
+  formatVideoLinksDmStatus,
+  formatVideoLinksStatus,
+  isVideoLinksDmEnabled,
+  isVideoLinksEnabled,
+  listVideoLinkGroups,
+  sendVideosForLinks,
+  setVideoLinksDmEnabled,
+  setVideoLinksEnabled,
+  videoLinksAllowed,
+} from "./video-links";
 import {
   NEXT_STEP,
   PUBLIC_NEXT_STEP_PREFIX,
@@ -619,6 +633,50 @@ bot.use(async (ctx, next) => {
       }
     } catch (error) {
       console.error("Failed to track group members:", error);
+    }
+  }
+  await next();
+});
+
+/**
+ * Runs slow work after the webhook has answered Telegram, so a video download
+ * can't hit the webhook timeout (Telegram would then send the update again).
+ * Outside a Next.js request (tests, scripts) it just runs in the background.
+ */
+function runAfterResponse(task: () => Promise<void>): void {
+  const safeTask = () =>
+    task().catch((error) => console.error("Background task failed:", error));
+  try {
+    after(safeTask);
+  } catch {
+    void safeTask();
+  }
+}
+
+// Video links: reply to TikTok and Facebook reel links with the video itself,
+// in groups the owner turned on with /videolinks and in private chats.
+bot.on("message", async (ctx, next) => {
+  const chat = ctx.chat;
+  const message = ctx.message;
+  if (!message.from?.is_bot) {
+    const links = findVideoLinksInMessage(message);
+    if (links.length > 0) {
+      try {
+        const allowed = await videoLinksAllowed({
+          chatType: chat.type,
+          chatId: chat.id,
+          fromId: message.from?.id,
+          ownerId: OWNER_ID,
+        });
+        if (allowed) {
+          const api = ctx.api;
+          runAfterResponse(() =>
+            sendVideosForLinks(api, chat.id, message.message_id, links),
+          );
+        }
+      } catch (error) {
+        console.error("Failed to check video links setting:", error);
+      }
     }
   }
   await next();
@@ -2567,6 +2625,73 @@ bot.command("setgroupcode", async (ctx) => {
   if (!(await saveGroupCode(ctx, code, chat.id, title))) return;
   return ctx.reply(
     `🏷 This group's code is now "${code}". In DM with me: /addmember ${code} <shortcode>`,
+  );
+});
+
+const VIDEO_LINKS_USAGE =
+  "Usage:\n" +
+  "In a group: /videolinks — status, /videolinks on, /videolinks off\n" +
+  "In DM: /videolinks — list groups where it's on, and the private-chat setting\n" +
+  "  /videolinks <group_code> on|off\n" +
+  "  /videolinks dm on|off — videos for everyone who messages me privately (you always get them)";
+
+function parseOnOff(value: string | undefined): boolean | null {
+  const v = value?.toLowerCase();
+  if (v === "on") return true;
+  if (v === "off") return false;
+  return null;
+}
+
+bot.command("videolinks", async (ctx) => {
+  if (!isOwner(ctx)) return notBossReply(ctx);
+  const chat = ctx.chat;
+  const args = commandArgs(ctx);
+
+  if (isGroupChatType(chat.type)) {
+    if (args.length === 0) {
+      return ctx.reply(formatVideoLinksStatus(await isVideoLinksEnabled(chat.id)));
+    }
+    const enabled = parseOnOff(args[0]);
+    if (enabled === null) return ctx.reply(VIDEO_LINKS_USAGE);
+    const title = ("title" in chat ? chat.title : undefined) ?? null;
+    await setVideoLinksEnabled(chat.id, enabled, title);
+    let text = formatVideoLinksStatus(enabled);
+    if (enabled && !ctx.me.can_read_all_group_messages) {
+      text +=
+        "\n\n⚠️ My privacy mode is on, so I only see links if I'm an admin here. " +
+        "Make me an admin, or in @BotFather: /setprivacy → Disable, then remove and re-add me.";
+    }
+    return ctx.reply(text);
+  }
+
+  // In DM: list, /videolinks dm on|off, or /videolinks <group_code> on|off
+  if (args.length === 0) {
+    const [groups, dmEnabled] = await Promise.all([
+      listVideoLinkGroups(),
+      isVideoLinksDmEnabled(),
+    ]);
+    return ctx.reply(
+      `${formatVideoLinkGroups(groups)}\n\n${formatVideoLinksDmStatus(dmEnabled)}`,
+    );
+  }
+  if (args[0].toLowerCase() === "dm") {
+    if (args.length === 1) {
+      return ctx.reply(formatVideoLinksDmStatus(await isVideoLinksDmEnabled()));
+    }
+    const dmEnabled = parseOnOff(args[1]);
+    if (args.length !== 2 || dmEnabled === null) return ctx.reply(VIDEO_LINKS_USAGE);
+    await setVideoLinksDmEnabled(dmEnabled);
+    return ctx.reply(formatVideoLinksDmStatus(dmEnabled));
+  }
+  const enabled = parseOnOff(args[1]);
+  if (args.length !== 2 || enabled === null) return ctx.reply(VIDEO_LINKS_USAGE);
+  const group = await getGroupByCode(args[0]);
+  if (!group) {
+    return ctx.reply(`Unknown group code "${args[0]}". /groups lists them.`);
+  }
+  await setVideoLinksEnabled(group.chatId, enabled, group.title);
+  return ctx.reply(
+    `${enabled ? "🎬 On" : "🎬 Off"}: video links in ${group.title ?? group.code}.`,
   );
 });
 

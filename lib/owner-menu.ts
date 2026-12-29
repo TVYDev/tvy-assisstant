@@ -101,7 +101,9 @@ export const PUBLIC_HELP_TEXT =
   "  /qr — get KHQR code to pay Vannyou\n" +
   "  /about — learn about Dino (aka Nailong) & current version\n" +
   "  /all [message] — mention everyone in the group\n" +
-  "  /help — show this help message";
+  "  /help — show this help message\n" +
+  "\n" +
+  "🎬 Send me a TikTok or Facebook reel link here and I'll send you the video.";
 
 export const OWNER_HELP_TEXT =
   "📖 All commands:\n" +
@@ -183,6 +185,11 @@ export const OWNER_HELP_TEXT =
   "    → Take people off a group's /all list\n" +
   "  /members <group_code>\n" +
   "    → Show who /all will mention in that group\n" +
+  "  /videolinks <group_code> on|off\n" +
+  "    → Post the video when someone shares a TikTok or Facebook reel link\n" +
+  "    → In the group itself, leave out the code; no args lists groups\n" +
+  "  /videolinks dm on|off\n" +
+  "    → Videos for links anyone sends me privately (yours always work)\n" +
   "  /stickerid\n" +
   "    → Sticker file_id lookup (owner DM only)\n" +
   "  /menu\n" +
@@ -310,6 +317,7 @@ const OWNER_COMMANDS = [
   { command: "addmember", description: "Add people to a group's /all list" },
   { command: "removemember", description: "Remove people from a group's /all list" },
   { command: "members", description: "Show a group's /all list" },
+  { command: "videolinks", description: "TikTok/FB reel videos: groups and private chats" },
   { command: "previewowe", description: "Preview /owe for a shortcode" },
   { command: "stickerid", description: "Get Telegram sticker file_id" },
   { command: "fit", description: "Log daily weight and gym session" },

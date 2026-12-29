@@ -24,6 +24,7 @@ export function formatWordOfTheDayReport(input: {
     CambridgeWordOfTheDay,
     "word" | "definition" | "pronounciationRegion" | "pronounciation"
   > | null;
+  note?: string | null;
   error?: string;
 }): string {
   const headline = !input.ok
@@ -42,6 +43,7 @@ export function formatWordOfTheDayReport(input: {
       }),
     );
   }
+  if (input.note) lines.push("", `ℹ️ ${escapeHtml(input.note)}`);
   if (input.error) lines.push("", escapeHtml(input.error));
   return lines.join("\n");
 }
@@ -58,7 +60,7 @@ export function formatWordLesson(entry: CambridgeWordOfTheDay): string {
   return lines.join("\n");
 }
 
-function decodeHtml(value: string): string {
+export function decodeHtml(value: string): string {
   return value
     .replace(/&nbsp;/g, " ")
     .replace(/&amp;/g, "&")
@@ -125,6 +127,7 @@ export async function fetchCambridgeWordOfTheDay(): Promise<CambridgeWordOfTheDa
       "Accept-Language": "en",
     },
     cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!response.ok) {
