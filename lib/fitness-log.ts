@@ -16,6 +16,8 @@ export const GYM_SESSIONS = [
   "triceps",
   "biceps",
   "legs",
+  "chest & triceps",
+  "back & biceps",
   "cardio",
 ] as const;
 
@@ -306,22 +308,19 @@ export function buildGymKeyboard(): FitnessLogKeyboard {
   ];
 }
 
+function sessionButton(session: GymSession): FitnessLogKeyboardButton {
+  return {
+    text: session.replace(/\b[a-z]/g, (letter) => letter.toUpperCase()),
+    callback_data: `${FITNESS_LOG_CALLBACK_PREFIX}:s:${session}`,
+  };
+}
+
 export function buildSessionKeyboard(): FitnessLogKeyboard {
   return [
-    GYM_SESSIONS.slice(0, 3).map((session) => ({
-      text: session.charAt(0).toUpperCase() + session.slice(1),
-      callback_data: `${FITNESS_LOG_CALLBACK_PREFIX}:s:${session}`,
-    })),
-    GYM_SESSIONS.slice(3, 6).map((session) => ({
-      text: session.charAt(0).toUpperCase() + session.slice(1),
-      callback_data: `${FITNESS_LOG_CALLBACK_PREFIX}:s:${session}`,
-    })),
-    [
-      {
-        text: "Cardio",
-        callback_data: `${FITNESS_LOG_CALLBACK_PREFIX}:s:cardio`,
-      },
-    ],
+    GYM_SESSIONS.slice(0, 3).map(sessionButton),
+    GYM_SESSIONS.slice(3, 6).map(sessionButton),
+    GYM_SESSIONS.slice(6, 8).map(sessionButton),
+    GYM_SESSIONS.slice(8).map(sessionButton),
   ];
 }
 
